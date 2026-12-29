@@ -1,0 +1,114 @@
+namespace gitmng
+
+/// Built-in color themes for the `gitmng` TUI.
+@derive(Copy, Eq, Show)
+pub enum ThemeName {
+    Default,
+    Nord,
+    Monokai,
+    Tokyo,
+}
+
+/// Short lowercase identifier for a theme.
+pub fn ThemeName.label(t: ThemeName) -> str {
+    match t {
+        .Default => "default",
+        .Nord => "nord",
+        .Monokai => "monokai",
+        .Tokyo => "tokyo",
+    }
+}
+
+/// Cycle to the next built-in theme (useful for live preview in the TUI).
+pub fn ThemeName.next(t: ThemeName) -> ThemeName {
+    match t {
+        .Default => .Nord,
+        .Nord => .Monokai,
+        .Monokai => .Tokyo,
+        .Tokyo => .Default,
+    }
+}
+
+/// Parse a CLI theme name (supports aliases like `dark` and `tokyo-night`).
+pub fn ThemeName.parse(name: str) -> ThemeName fails { CliError } {
+    if name == "default" || name == "dark" {
+        .Default
+    } else if name == "nord" {
+        .Nord
+    } else if name == "monokai" {
+        .Monokai
+    } else if name == "tokyo" || name == "tokyonight" || name == "tokyo-night" {
+        .Tokyo
+    } else {
+        fail CliError { message: "unknown theme '$name' (expected: default, nord, monokai, tokyo)" }
+    }
+}
+
+/// Resolved terminal colors used by `draw_tui`.
+@derive(Copy)
+pub struct TuiPalette {
+    bg: ui.tokens.PackedColor,
+    raised_bg: ui.tokens.PackedColor,
+    selected_bg: ui.tokens.PackedColor,
+    title: ui.tokens.PackedColor,
+    text: ui.tokens.PackedColor,
+    quiet: ui.tokens.PackedColor,
+    accent: ui.tokens.PackedColor,
+    ok: ui.tokens.PackedColor,
+    warn: ui.tokens.PackedColor,
+    danger: ui.tokens.PackedColor,
+}
+
+/// Resolve a `TuiPalette` for `name`, falling back to `pkg/tui`'s theme for `.Default`.
+pub fn TuiPalette.for_theme(name: ThemeName, fallback: tui.Theme) -> TuiPalette {
+    match name {
+        .Default => TuiPalette {
+            bg: ui.tokens.PackedColor.default(),
+            raised_bg: fallback.tone(.Raised),
+            selected_bg: fallback.tone(.Selected),
+            title: fallback.ink(.Title).foreground,
+            text: fallback.ink(.Text).foreground,
+            quiet: fallback.ink(.Quiet).foreground,
+            accent: fallback.ink(.Accent).foreground,
+            ok: fallback.ink(.Ok).foreground,
+            warn: fallback.ink(.Warn).foreground,
+            danger: fallback.ink(.Danger).foreground,
+        },
+        .Nord => TuiPalette {
+            bg: ui.tokens.PackedColor.hex(0x2E3440u32),
+            raised_bg: ui.tokens.PackedColor.hex(0x3B4252u32),
+            selected_bg: ui.tokens.PackedColor.hex(0x434C5Eu32),
+            title: ui.tokens.PackedColor.hex(0xECEFF4u32),
+            text: ui.tokens.PackedColor.hex(0xD8DEE9u32),
+            quiet: ui.tokens.PackedColor.hex(0x616E88u32),
+            accent: ui.tokens.PackedColor.hex(0x88C0D0u32),
+            ok: ui.tokens.PackedColor.hex(0xA3BE8Cu32),
+            warn: ui.tokens.PackedColor.hex(0xEBCB8Bu32),
+            danger: ui.tokens.PackedColor.hex(0xBF616Au32),
+        },
+        .Monokai => TuiPalette {
+            bg: ui.tokens.PackedColor.hex(0x272822u32),
+            raised_bg: ui.tokens.PackedColor.hex(0x3E3D32u32),
+            selected_bg: ui.tokens.PackedColor.hex(0x49483Eu32),
+            title: ui.tokens.PackedColor.hex(0xF8F8F2u32),
+            text: ui.tokens.PackedColor.hex(0xF8F8F2u32),
+            quiet: ui.tokens.PackedColor.hex(0x75715Eu32),
+            accent: ui.tokens.PackedColor.hex(0x66D9EFu32),
+            ok: ui.tokens.PackedColor.hex(0xA6E22Eu32),
+            warn: ui.tokens.PackedColor.hex(0xE6DB74u32),
+            danger: ui.tokens.PackedColor.hex(0xF92672u32),
+        },
+        .Tokyo => TuiPalette {
+            bg: ui.tokens.PackedColor.hex(0x1A1B26u32),
+            raised_bg: ui.tokens.PackedColor.hex(0x24283Bu32),
+            selected_bg: ui.tokens.PackedColor.hex(0x2F3549u32),
+            title: ui.tokens.PackedColor.hex(0xC0CAF5u32),
+            text: ui.tokens.PackedColor.hex(0xA9B1D6u32),
+            quiet: ui.tokens.PackedColor.hex(0x565F89u32),
+            accent: ui.tokens.PackedColor.hex(0x7AA2F7u32),
+            ok: ui.tokens.PackedColor.hex(0x9ECE6Au32),
+            warn: ui.tokens.PackedColor.hex(0xE0AF68u32),
+            danger: ui.tokens.PackedColor.hex(0xF7768Eu32),
+        },
+    }
+}

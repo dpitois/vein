@@ -1,0 +1,80 @@
+namespace gitmng
+
+test "ThemeName.parse supports default, nord, monokai, tokyo, and aliases" {
+    assert ThemeName.parse("default")? == .Default
+    assert ThemeName.parse("dark")? == .Default
+    assert ThemeName.parse("nord")? == .Nord
+    assert ThemeName.parse("monokai")? == .Monokai
+    assert ThemeName.parse("tokyo")? == .Tokyo
+    assert ThemeName.parse("tokyonight")? == .Tokyo
+    assert ThemeName.parse("tokyo-night")? == .Tokyo
+
+    let bad = try {
+        let _ = ThemeName.parse("solarized")?
+        false
+    } catch {
+        CliError { .. } => true
+    }
+    assert bad
+}
+
+test "ThemeName.next cycles through all built-in themes" {
+    let t = ThemeName.Default
+    t = t.next()
+    assert t == .Nord
+    t = t.next()
+    assert t == .Monokai
+    t = t.next()
+    assert t == .Tokyo
+    t = t.next()
+    assert t == .Default
+}
+
+test "parse_ui_args handles --theme flag in any order and falls back on invalid theme" {
+    let a: Vec<str> = ["ui", "--theme", "nord", "/ws"]
+    let (r1, t1, w1) = parse_ui_args(a.view_of())?
+    assert r1 == "/ws"
+    assert t1 == .Nord
+    assert w1.is_empty()
+
+    let b: Vec<str> = ["tui", "/ws", "--theme=tokyo"]
+    let (r2, t2, w2) = parse_ui_args(b.view_of())?
+    assert r2 == "/ws"
+    assert t2 == .Tokyo
+    assert w2.is_empty()
+
+    let c: Vec<str> = ["ui", "--theme", "monokai"]
+    let (r3, t3, w3) = parse_ui_args(c.view_of())?
+    assert r3 == "."
+    assert t3 == .Monokai
+    assert w3.is_empty()
+
+    let d: Vec<str> = ["ui", "--theme", "solarized", "/ws"]
+    let (r4, t4, w4) = parse_ui_args(d.view_of())?
+    assert r4 == "/ws"
+    assert t4 == .Default
+    assert w4.contains("unknown theme 'solarized'")
+    assert w4.contains("using default")
+
+    let e: Vec<str> = ["ui", "/ws", "--theme"]
+    let (r5, t5, w5) = parse_ui_args(e.view_of())?
+    assert r5 == "/ws"
+    assert t5 == .Default
+    assert w5.contains("Missing value")
+}
+
+test "tui renders selected theme label and cycles theme on t key" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitTui } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        let state = TuiState.load("/ws")?
+        state.theme = .Nord
+
+        let app = tui.TestApp.new<TuiMsg>(120u16, 32u16)
+        let _ = app.draw { mut v => draw_tui(mut state, mut v) }
+        assert app.contains("[nord]")
+
+        let act = handle_tui_key(mut state, 116)
+        assert act == .Redraw
+        assert state.theme == .Monokai
+    }
+}

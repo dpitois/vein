@@ -24,6 +24,7 @@ pub struct TuiState {
     selected_repo: u64,
     selected_branch: u64,
     panel: TuiPanel,
+    theme: ThemeName,
     last_message: str,
 }
 
@@ -60,6 +61,7 @@ pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.task
         selected_repo: 0,
         selected_branch: 0,
         panel: .Repos,
+        theme: .Default,
         last_message: msg,
     }
 }
@@ -232,6 +234,10 @@ pub fn handle_tui_key(mut s: TuiState, code: u32) -> tui.Action needs { std.sys.
     } else if code == 80 {
         run_action_all(mut s, .Pull)
         .Redraw
+    } else if code == 116 {
+        s.theme = s.theme.next()
+        s.last_message = "Theme: ${s.theme.label()}"
+        .Redraw
     } else if code == terminal.KEY_ENTER {
         checkout_selected(mut s)
         .Redraw
@@ -281,15 +287,15 @@ priv fn status_counts(repos: [RepoStatus]) -> (u64, u64, u64) {
 
 /// Draw the multi-panel `gitmng` interface onto `v`.
 pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
-    let theme = v.theme()
-    let accent = theme.ink(.Accent).foreground
-    let title_ink = theme.ink(.Title).foreground
-    let quiet_ink = theme.ink(.Quiet).foreground
-    let ok_ink = theme.ink(.Ok).foreground
-    let warn_ink = theme.ink(.Warn).foreground
-    let danger_ink = theme.ink(.Danger).foreground
-    let raised_bg = theme.tone(.Raised)
-    let selected_bg = theme.tone(.Selected)
+    let pal = TuiPalette.for_theme(s.theme, v.theme())
+    let accent = pal.accent
+    let title_ink = pal.title
+    let quiet_ink = pal.quiet
+    let ok_ink = pal.ok
+    let warn_ink = pal.warn
+    let danger_ink = pal.danger
+    let raised_bg = pal.raised_bg
+    let selected_bg = pal.selected_bg
 
     let (clean_n, dirty_n, err_n) = status_counts(s.repos.view_of())
 
@@ -299,6 +305,7 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     let root_box = tui.Box {
         width: .Fill,
         height: .Fill,
+        background: pal.bg,
         padding: tui.Insets { top: 1, right: 1, bottom: 0, left: 1 },
         gap: 1,
     }
@@ -471,13 +478,14 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         let panel_name = if s.panel == .Repos { "REPOS" } else { "BRANCHES" }
         v.row(statusbar) { mut v =>
             v.text(" $panel_name ", tui.TextOptions { foreground: accent, bold: true })
-            v.text("Tab panel • j/k ↑/↓ move • Enter checkout • f/F fetch • p/P pull • r refresh • q quit", tui.TextOptions { foreground: title_ink })
+            v.text("[${s.theme.label()}]", tui.TextOptions { foreground: warn_ink })
+            v.text("Tab panel • j/k ↑/↓ move • Enter checkout • f/F fetch • p/P pull • t theme • r refresh • q quit", tui.TextOptions { foreground: title_ink })
         }
     }
 }
 
 /// Launch the interactive multi-panel TUI on the user's terminal.
-pub fn run_tui(root: str) -> u8 needs {
+pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
     std.sys.Fs,
     std.sys.Stdio,
     GitCmd,
@@ -495,6 +503,10 @@ pub fn run_tui(root: str) -> u8 needs {
             std.sys.Stdio.eprintln("gitmng: failed to load workspace '$root' (${e.path})")
             return 1
         }
+    }
+    state.theme = theme
+    if !notice.is_empty() {
+        state.last_message = notice.clone()
     }
 
     let caps = terminal.caps_from_env()
