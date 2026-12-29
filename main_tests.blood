@@ -1,0 +1,96 @@
+namespace gitmng
+
+priv layer FakeGitCli: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head main\n# branch.ab +1 -0\n",
+                stderr: "",
+            }
+        } else if verb == "fetch" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "fetched\n",
+                stderr: "",
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 1 },
+                stdout: "",
+                stderr: "cannot fast-forward $repo_path\n",
+            }
+        }
+    }
+}
+
+test "parse_args handles commands, default root, help, and errors" {
+    let empty: Vec<str> = []
+    assert parse_args(empty.view_of())? == .Help
+
+    let help: Vec<str> = ["--help"]
+    assert parse_args(help.view_of())? == .Help
+
+    let scan_default: Vec<str> = ["scan"]
+    assert parse_args(scan_default.view_of())? == .Scan { root: "." }
+
+    let status_path: Vec<str> = ["status", "/ws"]
+    assert parse_args(status_path.view_of())? == .Status { root: "/ws" }
+
+    let fetch_path: Vec<str> = ["fetch", "/ws"]
+    assert parse_args(fetch_path.view_of())? == .Fetch { root: "/ws" }
+
+    let pull_path: Vec<str> = ["pull", "/ws"]
+    assert parse_args(pull_path.view_of())? == .Pull { root: "/ws" }
+
+    let bad: Vec<str> = ["bogus"]
+    let bad_err = try {
+        let _ = parse_args(bad.view_of())?
+        false
+    } catch {
+        CliError { .. } => true
+    }
+    assert bad_err
+}
+
+test "run_cli scan, status, fetch, and pull work deterministically" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic, FakeGitCli } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        std.sys.Fs.make_dir_all("/ws/beta/.git")?
+
+        let scan_args: Vec<str> = ["scan", "/ws"]
+        assert run_cli(scan_args.view_of()) == 0
+        let scan_out = std.sys.Stdio.Capture.stdout_text()?
+        assert scan_out == "/ws/alpha\n/ws/beta\n"
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let status_args: Vec<str> = ["status", "/ws"]
+        assert run_cli(status_args.view_of()) == 0
+        let status_out = std.sys.Stdio.Capture.stdout_text()?
+        assert status_out.contains("/ws/alpha  [main]  (+1/-0)  clean")
+        assert status_out.contains("/ws/beta  [main]  (+1/-0)  clean")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let fetch_args: Vec<str> = ["fetch", "/ws"]
+        assert run_cli(fetch_args.view_of()) == 0
+        let fetch_out = std.sys.Stdio.Capture.stdout_text()?
+        assert fetch_out.contains("/ws/alpha  [fetch]  [OK]  fetched")
+        assert fetch_out.contains("/ws/beta  [fetch]  [OK]  fetched")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let pull_args: Vec<str> = ["pull", "/ws"]
+        assert run_cli(pull_args.view_of()) == 1
+        let pull_out = std.sys.Stdio.Capture.stdout_text()?
+        assert pull_out.contains("/ws/alpha  [pull]  [ERR]  cannot fast-forward /ws/alpha")
+    }
+}
+
+test "run_cli returns exit code 2 on invalid command" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic, FakeGitCli } {
+        let bad_args: Vec<str> = ["unknown"]
+        assert run_cli(bad_args.view_of()) == 2
+        let err_out = std.sys.Stdio.Capture.stderr_text()?
+        assert err_out.contains("unknown command 'unknown'")
+    }
+}

@@ -1,13 +1,152 @@
 namespace gitmng
 
-pub fn greet() -> str {
-    "hello from gitmng\n"
+/// Error raised when command-line arguments are invalid.
+@derive(Eq, Show)
+pub struct CliError {
+    message: str,
 }
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(greet())?
+/// Parsed CLI command.
+@derive(Eq, Show)
+pub enum CliCommand {
+    Scan { root: str },
+    Status { root: str },
+    Fetch { root: str },
+    Pull { root: str },
+    Help,
 }
 
-test "greets" {
-    assert greet() == "hello from gitmng\n"
+/// Return CLI usage text.
+pub fn usage_text() -> str {
+    "gitmng - manage Git repositories in a workspace\n\nUsage:\n  gitmng scan [root]     List Git repositories under root (default: .)\n  gitmng status [root]   Show branch, changes, and ahead/behind counts\n  gitmng fetch [root]    Run git fetch --all --prune in parallel\n  gitmng pull [root]     Run git pull --ff-only in parallel\n  gitmng --help          Show this help message\n"
+}
+
+/// Parse command-line arguments (where `args[0]` is the first argument, not
+/// the executable name).
+pub fn parse_args(args: [str]) -> CliCommand fails { CliError } {
+    if args.len() == 0 {
+        return .Help
+    }
+    let verb = args[0]
+    if verb == "-h" || verb == "--help" || verb == "help" {
+        return .Help
+    }
+    if args.len() > 2 {
+        fail CliError { message: "too many arguments" }
+    }
+    let root = if args.len() == 2 { args[1].clone() } else { "." }
+    if verb == "scan" {
+        .Scan { root }
+    } else if verb == "status" {
+        .Status { root }
+    } else if verb == "fetch" {
+        .Fetch { root }
+    } else if verb == "pull" {
+        .Pull { root }
+    } else {
+        fail CliError { message: "unknown command '$verb'" }
+    }
+}
+
+priv fn write_line_out(line: str) needs { std.sys.Stdio } {
+    let out = line.clone()
+    out.push("\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("gitmng: stdout error (${e.path})")
+        }
+    }
+}
+
+priv fn scan_or_report(root: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sys.Stdio } {
+    try {
+        Option.Some(scan_repos(root)?)
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("gitmng: failed to scan '$root' (${e.path})")
+            .None
+        }
+    }
+}
+
+/// Execute the CLI with injected effects so it can be tested deterministically.
+pub fn run_cli(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, GitCmd, std.tasks.Tasks } {
+    let cmd = try {
+        parse_args(args)?
+    } catch {
+        CliError { message } => {
+            std.sys.Stdio.eprintln("gitmng: $message")
+            std.sys.Stdio.eprintln(usage_text())
+            return 2
+        }
+    }
+
+    match cmd {
+        .Help => {
+            try {
+                std.sys.Stdio.write_out(usage_text())?
+                0
+            } catch {
+                e => {
+                    std.sys.Stdio.eprintln("gitmng: stdout error (${e.path})")
+                    1
+                }
+            }
+        },
+        .Scan { root } => {
+            let .Some(repos) = scan_or_report(root) else { return 1 }
+            if repos.len() == 0 {
+                write_line_out("no git repositories found under $root")
+                return 0
+            }
+            for repo in repos {
+                write_line_out(repo)
+            }
+            0
+        },
+        .Status { root } => {
+            let .Some(repos) = scan_or_report(root) else { return 1 }
+            if repos.len() == 0 {
+                write_line_out("no git repositories found under $root")
+                return 0
+            }
+            let statuses = inspect_all(repos.view_of())
+            let had_error = false
+            for st in statuses {
+                if !st.error.is_empty() {
+                    had_error = true
+                }
+                write_line_out(format_status(st))
+            }
+            if had_error { 1 } else { 0 }
+        },
+        .Fetch { root } => run_batch_cli(root, .Fetch),
+        .Pull { root } => run_batch_cli(root, .Pull),
+    }
+}
+
+priv fn run_batch_cli(root: str, action: BatchAction) -> u8 needs { std.sys.Fs, std.sys.Stdio, GitCmd, std.tasks.Tasks } {
+    let .Some(repos) = scan_or_report(root) else { return 1 }
+    if repos.len() == 0 {
+        write_line_out("no git repositories found under $root")
+        return 0
+    }
+    let results = run_batch(repos.view_of(), action)
+    let had_error = false
+    for res in results {
+        if !res.ok {
+            had_error = true
+        }
+        write_line_out(format_batch_result(res))
+    }
+    if had_error { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
+        let args = std.os.args()
+        run_cli(args.view_of())
+    }
 }
