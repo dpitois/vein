@@ -1,0 +1,49 @@
+namespace gitmng
+
+test "scan_repos finds nested repositories and ignores plain dirs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        std.sys.Fs.make_dir_all("/ws/group/beta/.git")?
+        std.sys.Fs.make_dir_all("/ws/group/nested/gamma")?
+        std.sys.write_text("/ws/group/nested/gamma/.git", "gitdir: ../real.git\n")?
+        std.sys.Fs.make_dir_all("/ws/plain/sub")?
+        std.sys.write_text("/ws/plain/README.md", "hello\n")?
+
+        let repos = scan_repos("/ws")?
+        assert repos.len() == 3
+        assert repos[0] == "/ws/alpha"
+        assert repos[1] == "/ws/group/beta"
+        assert repos[2] == "/ws/group/nested/gamma"
+    }
+}
+
+test "scan_repos returns empty list when no repositories exist" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/empty/sub")?
+        std.sys.write_text("/empty/notes.txt", "nothing here\n")?
+
+        let repos = scan_repos("/empty")?
+        assert repos.len() == 0
+    }
+}
+
+test "scan_repos does not descend inside a repository" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/parent/.git")?
+        std.sys.Fs.make_dir_all("/root/parent/vendor/sub/.git")?
+
+        let repos = scan_repos("/root")?
+        assert repos.len() == 1
+        assert repos[0] == "/root/parent"
+    }
+}
+
+test "scan_repos detects root itself as a repository" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/single/.git")?
+
+        let repos = scan_repos("/single")?
+        assert repos.len() == 1
+        assert repos[0] == "/single"
+    }
+}

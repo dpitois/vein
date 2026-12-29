@@ -1,0 +1,125 @@
+namespace gitmng
+
+priv layer FakeGitStatus: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let _ = args
+        if repo_path == "/ws/clean" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head main\n# branch.upstream origin/main\n# branch.ab +2 -1\n",
+                stderr: "",
+            }
+        } else if repo_path == "/ws/dirty" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head feat/test\n1 M. N... 100644 100644 100644 aaa bbb staged.txt\n1 .M N... 100644 100644 100644 aaa bbb mod.txt\n1 MM N... 100644 100644 100644 aaa bbb both.txt\n? new.txt\n",
+                stderr: "",
+            }
+        } else if repo_path == "/ws/broken" {
+            std.sys.Output {
+                status: .Code { code: 128 },
+                stdout: "",
+                stderr: "fatal: not a git repository\n",
+            }
+        } else {
+            fail std.sys.io(std.sys.IoKind.NotFound, repo_path)
+        }
+    }
+}
+
+test "parse_status handles clean branch with ahead and behind" {
+    let raw = "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n# branch.ab +3 -2\n"
+    let s = parse_status("/repo/a", raw)
+    assert s.branch == "main"
+    assert s.upstream == "origin/main"
+    assert s.ahead == 3
+    assert s.behind == 2
+    assert s.staged == 0
+    assert s.modified == 0
+    assert s.untracked == 0
+    assert s.is_clean()
+}
+
+test "parse_status counts staged, modified, renamed, unmerged, and untracked" {
+    let raw = "# branch.head (detached)\n1 M. N... 100644 100644 100644 a b f1\n1 .M N... 100644 100644 100644 a b f2\n2 RM N... 100644 100644 100644 a b R100 f3\tf4\nu UU N... 100644 100644 100644 100644 a b c conflict\n? untracked.txt\n"
+    let s = parse_status("/repo/b", raw)
+    assert s.branch == "(detached)"
+    assert s.staged == 2
+    assert s.modified == 3
+    assert s.untracked == 1
+    assert !s.is_clean()
+}
+
+test "inspect_repo uses injected GitCmd layer without real git" {
+    provide { FakeGitStatus } {
+        let clean = inspect_repo("/ws/clean")
+        assert clean.branch == "main"
+        assert clean.ahead == 2
+        assert clean.behind == 1
+        assert clean.is_clean()
+
+        let dirty = inspect_repo("/ws/dirty")
+        assert dirty.branch == "feat/test"
+        assert dirty.staged == 2
+        assert dirty.modified == 2
+        assert dirty.untracked == 1
+        assert !dirty.is_clean()
+
+        let broken = inspect_repo("/ws/broken")
+        assert broken.error == "fatal: not a git repository"
+        assert !broken.is_clean()
+
+        let missing = inspect_repo("/ws/missing")
+        assert missing.error.contains("/ws/missing")
+    }
+}
+
+test "format_status renders clean, dirty, and error states" {
+    let clean = parse_status("/ws/a", "# branch.head main\n# branch.ab +1 -0\n")
+    assert format_status(clean) == "/ws/a  [main]  (+1/-0)  clean"
+
+    let dirty = parse_status("/ws/b", "# branch.head dev\n1 .M N... 1 1 1 a b x\n? y\n")
+    assert format_status(dirty) == "/ws/b  [dev]  modified:1  untracked:1"
+
+    let err_status = RepoStatus {
+        path: "/ws/c",
+        branch: "",
+        upstream: "",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: "boom",
+    }
+    assert format_status(err_status) == "/ws/c  [ERROR] boom"
+}
+
+test "parse_status property test with std.Tape" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let ahead = t.uint_span(0, 50)
+    let behind = t.uint_span(0, 50)
+    let n_staged = t.uint_span(0, 5)
+    let n_modified = t.uint_span(0, 5)
+    let n_untracked = t.uint_span(0, 5)
+
+    let out = "# branch.head main\n# branch.ab +$ahead -$behind\n"
+    for i in 0u64..n_staged {
+        out.push("1 M. N... 100644 100644 100644 a b staged_$i\n")
+    }
+    for i in 0u64..n_modified {
+        out.push("1 .M N... 100644 100644 100644 a b mod_$i\n")
+    }
+    for i in 0u64..n_untracked {
+        out.push("? untracked_$i\n")
+    }
+
+    let s = parse_status("/prop/repo", out)
+    assert s.branch == "main"
+    assert s.ahead == ahead
+    assert s.behind == behind
+    assert s.staged == n_staged
+    assert s.modified == n_modified
+    assert s.untracked == n_untracked
+    assert s.is_clean() == (n_staged == 0 && n_modified == 0 && n_untracked == 0)
+}

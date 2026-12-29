@@ -1,0 +1,20 @@
+namespace gitmng
+
+/// Abstraction for executing Git commands in a repository directory.
+///
+/// Separating command execution from `std.sys.Process` lets tests provide a
+/// tiny deterministic fake layer without spawning real `git` processes.
+pub shareable service GitCmd {
+    /// Run `git` with `args` using `repo_path` as the working directory.
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError };
+}
+
+/// Real `GitCmd` implementation backed by `std.sys.Process`.
+pub layer SystemGitCmd: GitCmd needs { std.sys.Process } {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let cmd = std.sys.command("git")
+        cmd.cwd = repo_path.clone()
+        cmd.args = args.clone()
+        std.sys.Process.run_status(cmd)?
+    }
+}
