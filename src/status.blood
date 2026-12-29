@@ -184,3 +184,53 @@ pub fn format_status(s: RepoStatus) -> str {
 
     line
 }
+
+/// Format a `RepoStatus` with emojis and optional ANSI colors/bold.
+pub fn format_status_styled(s: RepoStatus, color: bool) -> str {
+    let icon = if !s.error.is_empty() {
+        "❌"
+    } else if s.is_clean() {
+        "✅"
+    } else {
+        "📝"
+    }
+
+    let line = "$icon "
+    line.push(style_bold(s.path, color))
+
+    if !s.error.is_empty() {
+        line.push("  ")
+        line.push(style_red("[ERROR] ${s.error}", color))
+        return line
+    }
+
+    let br = if s.branch.is_empty() { "unknown" } else { s.branch }
+    line.push("  ")
+    line.push(style_cyan("[$br]", color))
+
+    if s.ahead > 0 || s.behind > 0 {
+        line.push("  ")
+        line.push(style_magenta("↑${s.ahead} ↓${s.behind}", color))
+    }
+
+    if s.is_clean() {
+        line.push("  ")
+        line.push(style_green("clean", color))
+        return line
+    }
+
+    if s.staged > 0 {
+        line.push("  ")
+        line.push(style_green("staged:${s.staged}", color))
+    }
+    if s.modified > 0 {
+        line.push("  ")
+        line.push(style_yellow("modified:${s.modified}", color))
+    }
+    if s.untracked > 0 {
+        line.push("  ")
+        line.push(style_dim("untracked:${s.untracked}", color))
+    }
+
+    line
+}

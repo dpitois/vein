@@ -1,0 +1,60 @@
+namespace gitmng
+
+test "style helpers toggle ANSI codes cleanly" {
+    assert style_bold("hi", false) == "hi"
+    assert style_green("ok", false) == "ok"
+    assert style_red("err", false) == "err"
+    assert style_yellow("warn", false) == "warn"
+    assert style_cyan("br", false) == "br"
+    assert style_magenta("ab", false) == "ab"
+    assert style_dim("dim", false) == "dim"
+
+    let b = style_bold("hi", true)
+    assert b.byte(0) == 27u8
+    assert b.contains("[1mhi")
+    assert b.ends_with("[0m")
+
+    let g = style_green("ok", true)
+    assert g.contains("[32mok")
+}
+
+test "format_status_styled renders emojis and ANSI styling" {
+    let clean = parse_status("/ws/a", "# branch.head main\n# branch.ab +2 -1\n")
+    let out_plain = format_status_styled(clean, false)
+    assert out_plain.starts_with("✅ /ws/a  [main]  ↑2 ↓1  clean")
+
+    let out_color = format_status_styled(clean, true)
+    assert out_color.starts_with("✅ ")
+    assert out_color.contains("[1m/ws/a")
+    assert out_color.contains("[36m[main]")
+    assert out_color.contains("[35m↑2 ↓1")
+    assert out_color.contains("[32mclean")
+
+    let dirty = parse_status("/ws/b", "# branch.head dev\n1 M. N... 1 1 1 a b x\n1 .M N... 1 1 1 a b y\n? z\n")
+    let dirty_out = format_status_styled(dirty, false)
+    assert dirty_out.starts_with("📝 /ws/b  [dev]  staged:1  modified:1  untracked:1")
+
+    let err_status = RepoStatus {
+        path: "/ws/c",
+        branch: "",
+        upstream: "",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: "boom",
+    }
+    assert format_status_styled(err_status, false) == "❌ /ws/c  [ERROR] boom"
+}
+
+test "format_batch_result_styled renders emojis for fetch, pull, and errors" {
+    let fetch_ok = BatchResult { path: "/ws/a", action: .Fetch, ok: true, message: "fetched" }
+    assert format_batch_result_styled(fetch_ok, false) == "📦 /ws/a  [fetch]  fetched"
+
+    let pull_ok = BatchResult { path: "/ws/b", action: .Pull, ok: true, message: "ok" }
+    assert format_batch_result_styled(pull_ok, false) == "⬇️ /ws/b  [pull]  ok"
+
+    let failed = BatchResult { path: "/ws/c", action: .Pull, ok: false, message: "diverged" }
+    assert format_batch_result_styled(failed, false) == "❌ /ws/c  [pull]  diverged"
+}

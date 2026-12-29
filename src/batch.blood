@@ -119,3 +119,27 @@ pub fn format_batch_result(r: BatchResult) -> str {
     let label = r.action.label()
     "${r.path}  [$label]  [$tag]  ${r.message}"
 }
+
+/// Format a `BatchResult` with emojis and optional ANSI colors/bold.
+pub fn format_batch_result_styled(r: BatchResult, color: bool) -> str {
+    let label = r.action.label()
+    let icon = if !r.ok {
+        "❌"
+    } else if r.action == .Fetch {
+        "📦"
+    } else {
+        "⬇️"
+    }
+
+    let line = "$icon "
+    line.push(style_bold(r.path, color))
+    line.push("  ")
+    line.push(style_cyan("[$label]", color))
+    line.push("  ")
+    if r.ok {
+        line.push(style_green(r.message, color))
+    } else {
+        line.push(style_red(r.message, color))
+    }
+    line
+}

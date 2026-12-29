@@ -1,0 +1,51 @@
+namespace gitmng
+
+priv fn ansi_wrap(code: str, text: str, color: bool) -> str {
+    if !color {
+        return text.clone()
+    }
+    let buf = std.bytes.Bytes.new()
+    buf.push_byte(27u8)
+    buf.push_str("[")
+    buf.push_str(code)
+    buf.push_str("m")
+    buf.push_str(text)
+    buf.push_byte(27u8)
+    buf.push_str("[0m")
+    (try buf.to_str()).ok() ?? text.clone()
+}
+
+/// Render `text` in bold when `color` is enabled.
+pub fn style_bold(text: str, color: bool) -> str {
+    ansi_wrap("1", text, color)
+}
+
+/// Render `text` in green when `color` is enabled.
+pub fn style_green(text: str, color: bool) -> str {
+    ansi_wrap("32", text, color)
+}
+
+/// Render `text` in yellow when `color` is enabled.
+pub fn style_yellow(text: str, color: bool) -> str {
+    ansi_wrap("33", text, color)
+}
+
+/// Render `text` in red when `color` is enabled.
+pub fn style_red(text: str, color: bool) -> str {
+    ansi_wrap("31", text, color)
+}
+
+/// Render `text` in cyan when `color` is enabled.
+pub fn style_cyan(text: str, color: bool) -> str {
+    ansi_wrap("36", text, color)
+}
+
+/// Render `text` in magenta when `color` is enabled.
+pub fn style_magenta(text: str, color: bool) -> str {
+    ansi_wrap("35", text, color)
+}
+
+/// Render `text` dimmed when `color` is enabled.
+pub fn style_dim(text: str, color: bool) -> str {
+    ansi_wrap("2", text, color)
+}
