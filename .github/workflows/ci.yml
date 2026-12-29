@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  BLOOD_VERSION: "0.0.26"
+
+jobs:
+  unix:
+    name: Build & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            host: linux-x86_64
+          - os: macos-15
+            host: macos-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="blood-${BLOOD_VERSION}-${{ matrix.host }}.tar.gz"
+          base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          curl -fsSL "${base}/${archive}" -o "${tmp}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${tmp}/SHA256SUMS.txt"
+
+          (
+            cd "$tmp"
+            grep "  ${archive}\$" SHA256SUMS.txt > archive.sha256
+            if command -v sha256sum >/dev/null; then
+              sha256sum -c archive.sha256
+            else
+              shasum -a 256 -c archive.sha256
+            fi
+          )
+
+          dir="$HOME/.local/blood"
+          mkdir -p "$dir"
+          tar -xzf "${tmp}/${archive}" -C "$dir"
+          echo "$dir" >> "$GITHUB_PATH"
+          "${dir}/blood" --version
+
+      - name: Run tests
+        run: blood test
+
+      - name: Type and effect check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Build binary
+        run: blood build
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitmng-${{ matrix.host }}
+          path: gitmng
+
+  windows:
+    name: Build & test (windows-latest, experimental)
+    runs-on: windows-latest
+    continue-on-error: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Blood (Windows experimental)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $scriptPath = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile $scriptPath
+          & $scriptPath
+          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+          & (Join-Path $bloodBin "blood.exe") --version
+
+      - name: Run tests
+        shell: pwsh
+        run: blood test
+
+      - name: Type and effect check
+        shell: pwsh
+        run: blood check
+
+      - name: Lint
+        shell: pwsh
+        run: blood lint
+
+      - name: Build binary
+        shell: pwsh
+        run: blood build
+
+      - name: Upload binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitmng-windows-x86_64
+          path: gitmng.exe
