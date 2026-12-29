@@ -1,0 +1,111 @@
+namespace gitmng
+
+priv layer FakeGitBranches: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "for-each-ref" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "*\tmain\torigin/main\t[ahead 2, behind 1]\n \tfeat/tui\torigin/feat/tui\t[gone]\n \tfix/parser\t\t\n",
+                stderr: "",
+            }
+        } else if verb == "checkout" && args.len() >= 2 && args[1] == "feat/tui" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "",
+                stderr: "",
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 1 },
+                stdout: "",
+                stderr: "error: pathspec did not match in $repo_path\n",
+            }
+        }
+    }
+}
+
+test "parse_branches parses current, upstream, ahead/behind, and gone states" {
+    let raw = "*\tmain\torigin/main\t[ahead 3, behind 2]\n \tfeat/x\torigin/feat/x\t[ahead 1]\n \tlocal-only\t\t\n \told\torigin/old\t[gone]\n"
+    let branches = parse_branches(raw)
+    assert branches.len() == 4
+
+    assert branches[0].name == "main"
+    assert branches[0].is_current
+    assert branches[0].upstream == "origin/main"
+    assert branches[0].ahead == 3
+    assert branches[0].behind == 2
+    assert !branches[0].gone
+
+    assert branches[1].name == "feat/x"
+    assert !branches[1].is_current
+    assert branches[1].ahead == 1
+    assert branches[1].behind == 0
+
+    assert branches[2].name == "local-only"
+    assert branches[2].upstream == ""
+
+    assert branches[3].name == "old"
+    assert branches[3].gone
+}
+
+test "list_branches and checkout_branch use injected GitCmd layer" {
+    provide { FakeGitBranches } {
+        let branches = list_branches("/ws/app")
+        assert branches.len() == 3
+        assert branches[0].is_current
+        assert branches[0].name == "main"
+        assert branches[1].gone
+        assert branches[2].name == "fix/parser"
+
+        let ok_res = checkout_branch("/ws/app", "feat/tui")
+        assert ok_res.ok
+        assert ok_res.message == "switched to feat/tui"
+
+        let err_res = checkout_branch("/ws/app", "missing")
+        assert !err_res.ok
+        assert err_res.message.contains("pathspec did not match")
+    }
+}
+
+test "format_branch_line formats current, tracking, and gone branches" {
+    let cur = BranchInfo {
+        name: "main",
+        is_current: true,
+        upstream: "origin/main",
+        ahead: 2,
+        behind: 1,
+        gone: false,
+    }
+    assert format_branch_line(cur) == "* main -> origin/main  ↑2 ↓1"
+
+    let synced = BranchInfo {
+        name: "stable",
+        is_current: false,
+        upstream: "origin/stable",
+        ahead: 0,
+        behind: 0,
+        gone: false,
+    }
+    assert format_branch_line(synced) == "  stable -> origin/stable  ✓"
+
+    let local_only = BranchInfo {
+        name: "scratch",
+        is_current: false,
+        upstream: "",
+        ahead: 0,
+        behind: 0,
+        gone: false,
+    }
+    assert format_branch_line(local_only) == "  scratch  [local]"
+
+    let gone = BranchInfo {
+        name: "old",
+        is_current: false,
+        upstream: "origin/old",
+        ahead: 0,
+        behind: 0,
+        gone: true,
+    }
+    assert format_branch_line(gone) == "  old -> origin/old  [gone]"
+}

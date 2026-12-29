@@ -1,0 +1,531 @@
+namespace gitmng
+
+/// Which panel currently holds keyboard focus in the TUI.
+@derive(Copy, Eq, Show)
+pub enum TuiPanel {
+    Repos,
+    Branches,
+}
+
+/// Interactive messages emitted by clickable TUI items.
+@derive(Copy, Eq, Show)
+pub enum TuiMsg {
+    SelectRepo { idx: u64 },
+    SelectBranch { idx: u64 },
+    TogglePanel,
+    Quit,
+}
+
+/// Application state for the multi-panel `gitmng` TUI.
+pub struct TuiState {
+    root: str,
+    repos: Vec<RepoStatus>,
+    branches: Vec<Vec<BranchInfo>>,
+    selected_repo: u64,
+    selected_branch: u64,
+    panel: TuiPanel,
+    last_message: str,
+}
+
+priv fn load_all_branches(paths: [str]) -> Vec<Vec<BranchInfo>> needs { GitCmd, std.tasks.Tasks } {
+    let all: Vec<Vec<BranchInfo>> = Vec.with_capacity(paths.len())
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<Vec<BranchInfo>, std.tasks.NoError>>()
+        for i in 0u64..paths.len() {
+            let task = fork { list_branches(paths[i]) }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task =>
+            let list = std.tasks.Task.join_ok(move task)
+            all.push(move list)
+        }
+    }
+    all
+}
+
+/// Scan `root` and load status + local branches for every repository in parallel.
+pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.tasks.Tasks } fails { std.sys.IoError } {
+    let paths = scan_repos(root)?
+    let repos = inspect_all(paths.view_of())
+    let branches = load_all_branches(paths.view_of())
+    let msg = if repos.len() == 0 {
+        "No Git repositories found under $root"
+    } else {
+        "Loaded ${repos.len()} repos"
+    }
+    TuiState {
+        root: root.clone(),
+        repos,
+        branches,
+        selected_repo: 0,
+        selected_branch: 0,
+        panel: .Repos,
+        last_message: msg,
+    }
+}
+
+/// Reload repositories, statuses, and local branches from disk and git.
+pub fn TuiState.refresh(mut s: TuiState) needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    let loaded = try {
+        TuiState.load(s.root)?
+    } catch {
+        e => {
+            s.last_message = "Refresh failed (${e.path})"
+            return
+        }
+    }
+    let keep_repo = s.selected_repo
+    let keep_branch = s.selected_branch
+    let keep_panel = s.panel
+    s.repos = move loaded.repos
+    s.branches = move loaded.branches
+    s.panel = keep_panel
+    if s.repos.len() == 0 {
+        s.selected_repo = 0
+        s.selected_branch = 0
+    } else {
+        s.selected_repo = if keep_repo < s.repos.len() { keep_repo } else { s.repos.len() - 1 }
+        let br_len = if s.selected_repo < s.branches.len() {
+            s.branches[s.selected_repo].len()
+        } else {
+            0
+        }
+        s.selected_branch = if br_len == 0 {
+            0
+        } else if keep_branch < br_len {
+            keep_branch
+        } else {
+            br_len - 1
+        }
+    }
+    s.last_message = "Refreshed ${s.repos.len()} repos"
+}
+
+/// Switch keyboard focus between the Repositories and Branches panels.
+pub fn TuiState.toggle_panel(mut s: TuiState) {
+    s.panel = match s.panel {
+        .Repos => .Branches,
+        .Branches => .Repos,
+    }
+}
+
+/// Move the active selection cursor by `delta` rows, clamped to bounds.
+pub fn TuiState.move_selection(mut s: TuiState, delta: i64) {
+    match s.panel {
+        .Repos => {
+            if s.repos.len() == 0 {
+                return
+            }
+            let max_idx = (s.repos.len() - 1).to_i64()
+            let cur = s.selected_repo.to_i64()
+            let next = std.num.clamp(cur + delta, 0, max_idx).to_u64()
+            if next != s.selected_repo {
+                s.selected_repo = next
+                s.selected_branch = 0
+            }
+        },
+        .Branches => {
+            if s.selected_repo >= s.branches.len() {
+                return
+            }
+            let count = s.branches[s.selected_repo].len()
+            if count == 0 {
+                return
+            }
+            let max_idx = (count - 1).to_i64()
+            let cur = s.selected_branch.to_i64()
+            s.selected_branch = std.num.clamp(cur + delta, 0, max_idx).to_u64()
+        },
+    }
+}
+
+priv fn refresh_one_repo(mut s: TuiState, idx: u64) needs { GitCmd } {
+    if idx >= s.repos.len() {
+        return
+    }
+    let path = s.repos[idx].path.clone()
+    let st = inspect_repo(path.clone())
+    let br = list_branches(path)
+    let _ = std.mem.replace(mut s.repos[idx], move st)
+    if idx < s.branches.len() {
+        let _ = std.mem.replace(mut s.branches[idx], move br)
+    }
+}
+
+priv fn run_action_selected(mut s: TuiState, action: BatchAction) needs { GitCmd } {
+    if s.selected_repo >= s.repos.len() {
+        return
+    }
+    let path = s.repos[s.selected_repo].path.clone()
+    let res = run_repo_action(path, action)
+    refresh_one_repo(mut s, s.selected_repo)
+    let tag = if res.ok { "ok" } else { "err" }
+    s.last_message = "${action.label()} [$tag]: ${res.message}"
+}
+
+priv fn run_action_all(mut s: TuiState, action: BatchAction) needs { GitCmd, std.tasks.Tasks } {
+    if s.repos.len() == 0 {
+        return
+    }
+    let paths: Vec<str> = Vec.with_capacity(s.repos.len())
+    for repo in s.repos {
+        paths.push(repo.path.clone())
+    }
+    let results = run_batch(paths.view_of(), action)
+    let ok_count: u64 = 0
+    let err_count: u64 = 0
+    for r in results {
+        if r.ok {
+            ok_count += 1
+        } else {
+            err_count += 1
+        }
+    }
+    let next_statuses = inspect_all(paths.view_of())
+    let next_branches = load_all_branches(paths.view_of())
+    s.repos = move next_statuses
+    s.branches = move next_branches
+    s.last_message = "${action.label()} all: $ok_count ok, $err_count failed"
+}
+
+priv fn checkout_selected(mut s: TuiState) needs { GitCmd } {
+    if s.selected_repo >= s.repos.len() || s.selected_repo >= s.branches.len() {
+        return
+    }
+    let br_count = s.branches[s.selected_repo].len()
+    if s.selected_branch >= br_count {
+        return
+    }
+    let repo_path = s.repos[s.selected_repo].path.clone()
+    let branch_name = s.branches[s.selected_repo][s.selected_branch].name.clone()
+    let res = checkout_branch(repo_path, branch_name)
+    refresh_one_repo(mut s, s.selected_repo)
+    let tag = if res.ok { "ok" } else { "err" }
+    s.last_message = "checkout [$tag]: ${res.message}"
+}
+
+/// Handle a key code pressed while the TUI is running.
+pub fn handle_tui_key(mut s: TuiState, code: u32) -> tui.Action needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    if code == 113 || code == terminal.KEY_ESCAPE {
+        .Quit
+    } else if code == terminal.KEY_TAB {
+        s.toggle_panel()
+        .Redraw
+    } else if code == 106 || code == terminal.KEY_DOWN {
+        s.move_selection(1)
+        .Redraw
+    } else if code == 107 || code == terminal.KEY_UP {
+        s.move_selection(-1)
+        .Redraw
+    } else if code == 114 {
+        s.refresh()
+        .Redraw
+    } else if code == 102 {
+        run_action_selected(mut s, .Fetch)
+        .Redraw
+    } else if code == 70 {
+        run_action_all(mut s, .Fetch)
+        .Redraw
+    } else if code == 112 {
+        run_action_selected(mut s, .Pull)
+        .Redraw
+    } else if code == 80 {
+        run_action_all(mut s, .Pull)
+        .Redraw
+    } else if code == terminal.KEY_ENTER {
+        checkout_selected(mut s)
+        .Redraw
+    } else {
+        .None
+    }
+}
+
+priv fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
+    match move msg {
+        .SelectRepo { idx } => {
+            if idx < s.repos.len() {
+                s.selected_repo = idx
+                s.selected_branch = 0
+                s.panel = .Repos
+            }
+            .Redraw
+        },
+        .SelectBranch { idx } => {
+            s.selected_branch = idx
+            s.panel = .Branches
+            .Redraw
+        },
+        .TogglePanel => {
+            s.toggle_panel()
+            .Redraw
+        },
+        .Quit => .Quit,
+    }
+}
+
+priv fn status_counts(repos: [RepoStatus]) -> (u64, u64, u64) {
+    let clean: u64 = 0
+    let dirty: u64 = 0
+    let errs: u64 = 0
+    for r in repos {
+        if !r.error.is_empty() {
+            errs += 1
+        } else if r.is_clean() {
+            clean += 1
+        } else {
+            dirty += 1
+        }
+    }
+    (clean, dirty, errs)
+}
+
+/// Draw the multi-panel `gitmng` interface onto `v`.
+pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
+    let theme = v.theme()
+    let accent = theme.ink(.Accent).foreground
+    let title_ink = theme.ink(.Title).foreground
+    let quiet_ink = theme.ink(.Quiet).foreground
+    let ok_ink = theme.ink(.Ok).foreground
+    let warn_ink = theme.ink(.Warn).foreground
+    let danger_ink = theme.ink(.Danger).foreground
+    let raised_bg = theme.tone(.Raised)
+    let selected_bg = theme.tone(.Selected)
+
+    let (clean_n, dirty_n, err_n) = status_counts(s.repos.view_of())
+
+    let repos_border = if s.panel == .Repos { accent } else { quiet_ink }
+    let branches_border = if s.panel == .Branches { accent } else { quiet_ink }
+
+    let root_box = tui.Box {
+        width: .Fill,
+        height: .Fill,
+        padding: tui.Insets { top: 1, right: 1, bottom: 0, left: 1 },
+        gap: 1,
+    }
+    v.col(root_box) { mut v =>
+        // Top header bar.
+        let header_box = tui.Box {
+            width: .Fill,
+            height: .Fixed { cells: 1 },
+            background: raised_bg,
+            padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
+            gap: 2,
+        }
+        v.row(header_box) { mut v =>
+            v.text("🌟 gitmng", tui.TextOptions { foreground: title_ink, bold: true })
+            v.text_untrusted(s.root, tui.TextOptions { foreground: quiet_ink })
+            v.spacer(.Fill, .Fixed { cells: 1 })
+            v.text("${s.repos.len()} repos", tui.TextOptions { bold: true })
+            v.text("$clean_n clean", tui.TextOptions { foreground: ok_ink })
+            v.text("$dirty_n dirty", tui.TextOptions { foreground: warn_ink })
+            if err_n > 0 {
+                v.text("$err_n err", tui.TextOptions { foreground: danger_ink })
+            }
+        }
+
+        // Main split workspace: Repositories | (Branches / Details).
+        v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
+            // Left panel: Repositories.
+            let repos_panel = tui.Box {
+                width: .Percent { percent: 44 },
+                height: .Fill,
+                border: .Rounded,
+                border_color: repos_border,
+                padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
+            }
+            v.col(repos_panel) { mut v =>
+                v.text("Repositories (${s.repos.len()})", tui.TextOptions { foreground: repos_border, bold: true })
+                v.scroll("repos_scroll", tui.Box { width: .Fill, height: .Fill }.to_scroll()) { mut v =>
+                    if s.repos.len() == 0 {
+                        v.text("No Git repositories found.", tui.TextOptions { foreground: quiet_ink })
+                    } else {
+                        for i in 0u64..s.repos.len() {
+                            let st = s.repos[i]
+                            let is_sel = i == s.selected_repo
+                            let ptr = if is_sel { "▸" } else { " " }
+                            let icon = if !st.error.is_empty() {
+                                "❌"
+                            } else if st.is_clean() {
+                                "✅"
+                            } else {
+                                "📝"
+                            }
+                            let br = if st.branch.is_empty() { "unknown" } else { st.branch }
+                            let row_fg = if !st.error.is_empty() {
+                                danger_ink
+                            } else if st.is_clean() {
+                                ok_ink
+                            } else {
+                                warn_ink
+                            }
+                            let row_bg = if is_sel { selected_bg } else { ui.tokens.PackedColor.default() }
+                            let ab = if st.ahead > 0 || st.behind > 0 {
+                                " ↑${st.ahead} ↓${st.behind}"
+                            } else {
+                                ""
+                            }
+                            v.text_untrusted(
+                                "$ptr $icon ${st.path} [$br]$ab",
+                                tui.TextOptions {
+                                    width: .Fill,
+                                    foreground: row_fg,
+                                    background: row_bg,
+                                    bold: is_sel,
+                                },
+                            )
+                            v.on_click(.SelectRepo { idx: i })
+                        }
+                    }
+                }
+            }
+
+            // Right column: Local Branches + Details.
+            v.col(tui.Box { width: .Fill, height: .Fill, gap: 0 }) { mut v =>
+                let br_count = if s.selected_repo < s.branches.len() {
+                    s.branches[s.selected_repo].len()
+                } else {
+                    0
+                }
+                let branches_panel = tui.Box {
+                    width: .Fill,
+                    height: .FillWeight { weight: 3 },
+                    border: .Rounded,
+                    border_color: branches_border,
+                    padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
+                }
+                v.col(branches_panel) { mut v =>
+                    v.text("Local Branches ($br_count)", tui.TextOptions { foreground: branches_border, bold: true })
+                    v.scroll("branches_scroll", tui.Box { width: .Fill, height: .Fill }.to_scroll()) { mut v =>
+                        if br_count == 0 {
+                            v.text("No local branches.", tui.TextOptions { foreground: quiet_ink })
+                        } else {
+                            for j in 0u64..br_count {
+                                let br = s.branches[s.selected_repo][j]
+                                let is_sel = j == s.selected_branch
+                                let ptr = if is_sel && s.panel == .Branches { "▸" } else { " " }
+                                let fg = if br.gone {
+                                    danger_ink
+                                } else if br.is_current {
+                                    ok_ink
+                                } else {
+                                    title_ink
+                                }
+                                let bg = if is_sel && s.panel == .Branches {
+                                    selected_bg
+                                } else {
+                                    ui.tokens.PackedColor.default()
+                                }
+                                v.text_untrusted(
+                                    "$ptr ${format_branch_line(br)}",
+                                    tui.TextOptions {
+                                        width: .Fill,
+                                        foreground: fg,
+                                        background: bg,
+                                        bold: is_sel || br.is_current,
+                                    },
+                                )
+                                v.on_click(.SelectBranch { idx: j })
+                            }
+                        }
+                    }
+                }
+
+                // Bottom-right panel: Details & Activity.
+                let details_panel = tui.Box {
+                    width: .Fill,
+                    height: .Fixed { cells: 8 },
+                    border: .Rounded,
+                    border_color: quiet_ink,
+                    padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
+                }
+                v.col(details_panel) { mut v =>
+                    v.text("Details & Activity", tui.TextOptions { foreground: title_ink, bold: true })
+                    if s.selected_repo < s.repos.len() {
+                        let st = s.repos[s.selected_repo]
+                        v.text_untrusted("Path: ${st.path}", tui.TextOptions { width: .Fill })
+                        let up = if st.upstream.is_empty() { "none" } else { st.upstream }
+                        v.text_untrusted("Branch: ${st.branch}  Upstream: $up", tui.TextOptions { width: .Fill, foreground: quiet_ink })
+                        if st.error.is_empty() {
+                            v.text(
+                                "Staged: ${st.staged}  Modified: ${st.modified}  Untracked: ${st.untracked}",
+                                tui.TextOptions { width: .Fill },
+                            )
+                        } else {
+                            v.text_untrusted("Error: ${st.error}", tui.TextOptions { width: .Fill, foreground: danger_ink })
+                        }
+                    }
+                    v.divider(tui.DividerOptions {})
+                    v.text_untrusted(s.last_message, tui.TextOptions { width: .Fill, foreground: accent })
+                }
+            }
+        }
+
+        // Bottom tmux/vim-style keybind statusbar.
+        let statusbar = tui.Box {
+            width: .Fill,
+            height: .Fixed { cells: 1 },
+            background: selected_bg,
+            padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
+            gap: 2,
+        }
+        let panel_name = if s.panel == .Repos { "REPOS" } else { "BRANCHES" }
+        v.row(statusbar) { mut v =>
+            v.text(" $panel_name ", tui.TextOptions { foreground: accent, bold: true })
+            v.text("Tab panel • j/k ↑/↓ move • Enter checkout • f/F fetch • p/P pull • r refresh • q quit", tui.TextOptions { foreground: title_ink })
+        }
+    }
+}
+
+/// Launch the interactive multi-panel TUI on the user's terminal.
+pub fn run_tui(root: str) -> u8 needs {
+    std.sys.Fs,
+    std.sys.Stdio,
+    GitCmd,
+    std.tasks.Tasks,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.Libc,
+    std.os.ExitCleanup,
+    std.sys.Env,
+} {
+    let state = try {
+        TuiState.load(root)?
+    } catch {
+        e => {
+            std.sys.Stdio.eprintln("gitmng: failed to load workspace '$root' (${e.path})")
+            return 1
+        }
+    }
+
+    let caps = terminal.caps_from_env()
+    let cfg = tui.RunConfig { title: "gitmng" }
+    let rt = tui.Runtime.new<TuiMsg>(100u16, 30u16, .Dark, caps, cfg)
+    let wch = terminal.WakeChannel.open()
+    let rx_ch = std.sync.Channel.new<TuiMsg>(0)
+    defer std.sync.Channel.release(move rx_ch)
+    defer terminal.WakeChannel.close(move wch)
+
+    let rc = tui.run(
+        mut rt,
+        mut state,
+        cfg,
+        wch,
+        rx_ch,
+        { mut st, mut view => draw_tui(mut st, mut view) },
+        { mut st, move msg => apply_tui_msg(mut st, move msg) },
+        { mut st, ev, _raw =>
+            match ev {
+                .Key { code, kind, .. } if kind == terminal.KEY_PRESS => handle_tui_key(mut st, code),
+                .Key { code, kind, .. } if kind == terminal.KEY_REPEAT => {
+                    if code == 106 || code == terminal.KEY_DOWN || code == 107 || code == terminal.KEY_UP {
+                        handle_tui_key(mut st, code)
+                    } else {
+                        .None
+                    }
+                },
+                _ => .None,
+            }
+        },
+    )
+    if rc == 0 { 0 } else { 1 }
+}

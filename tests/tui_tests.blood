@@ -1,0 +1,91 @@
+namespace gitmng
+
+priv layer FakeGitTui: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            if repo_path == "/ws/alpha" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "# branch.head main\n# branch.upstream origin/main\n# branch.ab +1 -0\n",
+                    stderr: "",
+                }
+            } else {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "# branch.head dev\n1 .M N... 1 1 1 a b f.txt\n? new.txt\n",
+                    stderr: "",
+                }
+            }
+        } else if verb == "for-each-ref" {
+            if repo_path == "/ws/alpha" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "*\tmain\torigin/main\t[ahead 1]\n \tfeat/tui\torigin/feat/tui\t[gone]\n",
+                    stderr: "",
+                }
+            } else {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "*\tdev\t\t\n",
+                    stderr: "",
+                }
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "ok\n",
+                stderr: "",
+            }
+        }
+    }
+}
+
+test "tui renders repositories, local branches, and details panels" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitTui } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        std.sys.Fs.make_dir_all("/ws/beta/.git")?
+
+        let state = TuiState.load("/ws")?
+        let app = tui.TestApp.new<TuiMsg>(120u16, 32u16)
+        let _ = app.draw { mut v => draw_tui(mut state, mut v) }
+
+        assert app.contains("gitmng")
+        assert app.contains("Repositories (2)")
+        assert app.contains("Local Branches (2)")
+        assert app.contains("/ws/alpha")
+        assert app.contains("/ws/beta")
+        assert app.contains("feat/tui")
+        assert app.contains("[gone]")
+        assert app.contains("Details & Activity")
+        assert app.contains("Tab panel")
+    }
+}
+
+test "tui navigation and panel focus switch cleanly" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitTui } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        std.sys.Fs.make_dir_all("/ws/beta/.git")?
+
+        let state = TuiState.load("/ws")?
+        assert state.panel == .Repos
+        assert state.selected_repo == 0
+
+        let act1 = handle_tui_key(mut state, terminal.KEY_DOWN)
+        assert act1 == .Redraw
+        assert state.selected_repo == 1
+        assert state.selected_branch == 0
+
+        let act2 = handle_tui_key(mut state, terminal.KEY_TAB)
+        assert act2 == .Redraw
+        assert state.panel == .Branches
+
+        let app = tui.TestApp.new<TuiMsg>(120u16, 32u16)
+        let _ = app.draw { mut v => draw_tui(mut state, mut v) }
+        assert app.contains("Local Branches (1)")
+        assert app.contains("dev")
+
+        let act3 = handle_tui_key(mut state, 113)
+        assert act3 == .Quit
+    }
+}

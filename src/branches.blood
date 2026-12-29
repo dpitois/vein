@@ -1,0 +1,155 @@
+namespace gitmng
+
+/// Local Git branch summary for a repository.
+@derive(Eq, Show)
+pub struct BranchInfo {
+    name: str,
+    is_current: bool,
+    upstream: str,
+    ahead: u64,
+    behind: u64,
+    gone: bool,
+}
+
+priv fn parse_track(track: str) -> (u64, u64, bool) {
+    let ahead: u64 = 0
+    let behind: u64 = 0
+    let gone = track.contains("gone")
+
+    if track.is_empty() {
+        return (ahead, behind, gone)
+    }
+
+    let inner = track.trim().replace("[", "").replace("]", "")
+    let parts = inner.split(",")
+    for raw in parts {
+        let part = raw.trim()
+        if part.starts_with("ahead ") {
+            let digits: view str = part[6..]
+            ahead = (try std.num.parse_u64(digits)).ok() ?? 0
+        } else if part.starts_with("behind ") {
+            let digits: view str = part[7..]
+            behind = (try std.num.parse_u64(digits)).ok() ?? 0
+        }
+    }
+    (ahead, behind, gone)
+}
+
+/// Parse output of:
+/// `git for-each-ref --format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track) refs/heads`
+pub fn parse_branches(output: str) -> Vec<BranchInfo> {
+    let branches: Vec<BranchInfo> = []
+    let lines = output.lines()
+    for line in lines {
+        if line.is_empty() {
+            continue
+        }
+        let cols = line.split("\t")
+        if cols.len() < 2 {
+            continue
+        }
+        let is_current = cols[0].trim() == "*"
+        let name = cols[1].trim()
+        if name.is_empty() {
+            continue
+        }
+        let upstream = if cols.len() >= 3 { cols[2].trim() } else { "" }
+        let track = if cols.len() >= 4 { cols[3].trim() } else { "" }
+        let (ahead, behind, gone) = parse_track(track)
+        branches.push(BranchInfo {
+            name,
+            is_current,
+            upstream,
+            ahead,
+            behind,
+            gone,
+        })
+    }
+    branches
+}
+
+/// List local branches for `path` using the injected `GitCmd` service.
+pub fn list_branches(path: str) -> Vec<BranchInfo> needs { GitCmd } {
+    let args: Vec<str> = [
+        "for-each-ref",
+        "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)\t%(upstream:track)",
+        "refs/heads",
+    ]
+    let out = try {
+        GitCmd.run(path, args)?
+    } catch {
+        std.sys.IoError { .. } => {
+            return []
+        }
+    }
+    if out.status != (.Code { code: 0 }) {
+        return []
+    }
+    parse_branches(out.stdout)
+}
+
+/// Switch `path` to an existing local branch `branch`.
+pub fn checkout_branch(path: str, branch: str) -> BatchResult needs { GitCmd } {
+    let args: Vec<str> = ["checkout", branch.clone()]
+    let out = try {
+        GitCmd.run(path, args)?
+    } catch {
+        e => {
+            return BatchResult {
+                path: path.clone(),
+                action: .Fetch,
+                ok: false,
+                message: "checkout io error (${e.path})",
+            }
+        }
+    }
+
+    match out.status {
+        .Code { code } if code == 0 => BatchResult {
+            path: path.clone(),
+            action: .Fetch,
+            ok: true,
+            message: "switched to $branch",
+        },
+        .Code { code } => {
+            let detail = out.stderr.trim()
+            let msg = if detail.is_empty() {
+                "checkout exited with code $code"
+            } else {
+                detail
+            }
+            BatchResult { path: path.clone(), action: .Fetch, ok: false, message: msg }
+        },
+        .Signal { number } => BatchResult {
+            path: path.clone(),
+            action: .Fetch,
+            ok: false,
+            message: "checkout killed by signal $number",
+        },
+        .Unknown => BatchResult {
+            path: path.clone(),
+            action: .Fetch,
+            ok: false,
+            message: "checkout exited with unknown status",
+        },
+    }
+}
+
+/// Format a branch entry for plain or TUI list rendering.
+pub fn format_branch_line(b: BranchInfo) -> str {
+    let marker = if b.is_current { "*" } else { " " }
+    let line = "$marker ${b.name}"
+    if b.upstream.is_empty() {
+        line.push("  [local]")
+        return line
+    }
+    line.push(" -> ${b.upstream}")
+    if b.gone {
+        line.push("  [gone]")
+    } else if b.ahead > 0 || b.behind > 0 {
+        line.push("  ↑${b.ahead} ↓${b.behind}")
+    } else {
+        line.push("  ✓")
+    }
+    line
+}
