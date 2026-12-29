@@ -4,6 +4,28 @@
 
 A fast, colorful CLI & multi-panel TUI written in [Blood](https://github.com/anomalyco/blood) (`v0.0.26`) to scan, inspect, and update multiple Git repositories and their local branches.
 
+![vein TUI — Nord theme](docs/screenshots/tui-nord.png)
+
+## Screenshots
+
+### CLI triage & dry-run branch pruning
+
+![vein CLI — status --sort and prune --dry-run](docs/screenshots/cli-status.png)
+
+### Branch hygiene & safe deletion (`[gone]` filter + confirmation)
+
+![vein TUI — branch hygiene and delete confirmation](docs/screenshots/tui-branch-hygiene.png)
+
+### Built-in themes
+
+| Nord (`--theme nord`) | Default (`--theme default`) |
+| --- | --- |
+| ![Nord theme](docs/screenshots/tui-nord.png) | ![Default theme](docs/screenshots/tui-default.png) |
+
+| Monokai (`--theme monokai`) | Tokyo (`--theme tokyo`) |
+| --- | --- |
+| ![Monokai theme](docs/screenshots/tui-monokai.png) | ![Tokyo theme](docs/screenshots/tui-tokyo.png) |
+
 Built as a hands-on evaluation of Blood's core features:
 - **Typed effects** (`needs` / `fails` / `provide`) separating filesystem (`std.sys.Fs`) and process execution (`GitCmd` over `std.sys.Process`) for deterministic tests.
 - **Ownership without GC** (borrows by default, explicit `mut` / `move`, linear `Task` handles).
