@@ -1,0 +1,121 @@
+namespace gitmng
+
+/// Batch Git operation supported across multiple repositories.
+@derive(Copy, Eq, Show)
+pub enum BatchAction {
+    Fetch,
+    Pull,
+}
+
+/// Short lowercase label for display.
+pub fn BatchAction.label(action: BatchAction) -> str {
+    match action {
+        .Fetch => "fetch",
+        .Pull => "pull",
+    }
+}
+
+/// Outcome of executing a `BatchAction` against a single repository.
+@derive(Eq, Show)
+pub struct BatchResult {
+    path: str,
+    action: BatchAction,
+    ok: bool,
+    message: str,
+}
+
+priv fn action_args(action: BatchAction) -> Vec<str> {
+    match action {
+        .Fetch => ["fetch", "--all", "--prune"],
+        .Pull => ["pull", "--ff-only"],
+    }
+}
+
+/// Execute a single fetch or pull operation using the injected `GitCmd` service.
+pub fn run_repo_action(path: str, action: BatchAction) -> BatchResult needs { GitCmd } {
+    let args = action_args(action)
+    let out = try {
+        GitCmd.run(path, args)?
+    } catch {
+        e => {
+            return BatchResult {
+                path: path.clone(),
+                action,
+                ok: false,
+                message: "io error (${e.path})",
+            }
+        }
+    }
+
+    match out.status {
+        .Code { code } if code == 0 => {
+            let trimmed = out.stdout.trim()
+            let msg = if trimmed.is_empty() { "ok" } else { trimmed }
+            BatchResult { path: path.clone(), action, ok: true, message: msg }
+        },
+        .Code { code } => {
+            let detail = out.stderr.trim()
+            let msg = if detail.is_empty() {
+                "git exited with code $code"
+            } else {
+                detail
+            }
+            BatchResult { path: path.clone(), action, ok: false, message: msg }
+        },
+        .Signal { number } => BatchResult {
+            path: path.clone(),
+            action,
+            ok: false,
+            message: "killed by signal $number",
+        },
+        .Unknown => BatchResult {
+            path: path.clone(),
+            action,
+            ok: false,
+            message: "git exited with unknown status",
+        },
+    }
+}
+
+/// Run a `BatchAction` across all repositories in parallel using structured
+/// concurrency, preserving input order in the returned results.
+pub fn run_batch(paths: [str], action: BatchAction) -> Vec<BatchResult> needs { GitCmd, std.tasks.Tasks } {
+    let results: Vec<BatchResult> = Vec.with_capacity(paths.len())
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<BatchResult, std.tasks.NoError>>()
+        for i in 0u64..paths.len() {
+            let task = fork { run_repo_action(paths[i], action) }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task =>
+            let res = std.tasks.Task.join_ok(move task)
+            results.push(move res)
+        }
+    }
+    results
+}
+
+/// Inspect all repositories in parallel using structured concurrency,
+/// preserving input order in the returned statuses.
+pub fn inspect_all(paths: [str]) -> Vec<RepoStatus> needs { GitCmd, std.tasks.Tasks } {
+    let statuses: Vec<RepoStatus> = Vec.with_capacity(paths.len())
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<RepoStatus, std.tasks.NoError>>()
+        for i in 0u64..paths.len() {
+            let task = fork { inspect_repo(paths[i].clone()) }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task =>
+            let st = std.tasks.Task.join_ok(move task)
+            statuses.push(move st)
+        }
+    }
+    statuses
+}
+
+/// Format a `BatchResult` as a single human-readable line.
+pub fn format_batch_result(r: BatchResult) -> str {
+    let tag = if r.ok { "OK" } else { "ERR" }
+    let label = r.action.label()
+    "${r.path}  [$label]  [$tag]  ${r.message}"
+}

@@ -85,14 +85,14 @@ pub fn parse_status(path: str, output: str) -> RepoStatus {
 ///
 /// Errors from running `git` are captured in `RepoStatus.error` so batch
 /// status scans can report failures per repository without aborting.
-pub fn inspect_repo(path: str) -> RepoStatus needs { GitCmd } {
+pub fn inspect_repo(move path: str) -> RepoStatus needs { GitCmd } {
     let args: Vec<str> = ["status", "--porcelain=v2", "--branch"]
     let out = try {
         GitCmd.run(path, args)?
     } catch {
         e => {
             return RepoStatus {
-                path: path.clone(),
+                path: move path,
                 branch: "",
                 upstream: "",
                 staged: 0,
@@ -115,7 +115,7 @@ pub fn inspect_repo(path: str) -> RepoStatus needs { GitCmd } {
                 detail
             }
             RepoStatus {
-                path: path.clone(),
+                path: move path,
                 branch: "",
                 upstream: "",
                 staged: 0,
@@ -127,7 +127,7 @@ pub fn inspect_repo(path: str) -> RepoStatus needs { GitCmd } {
             }
         },
         .Signal { number } => RepoStatus {
-            path: path.clone(),
+            path: move path,
             branch: "",
             upstream: "",
             staged: 0,
@@ -138,7 +138,7 @@ pub fn inspect_repo(path: str) -> RepoStatus needs { GitCmd } {
             error: "killed by signal $number",
         },
         .Unknown => RepoStatus {
-            path: path.clone(),
+            path: move path,
             branch: "",
             upstream: "",
             staged: 0,

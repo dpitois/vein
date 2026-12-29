@@ -1,0 +1,101 @@
+namespace gitmng
+
+priv layer FakeGitBatch: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            return std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head main\n# branch.ab +0 -0\n",
+                stderr: "",
+            }
+        }
+        if repo_path == "/ws/ok" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: if verb == "fetch" { "fetched\n" } else { "Already up to date.\n" },
+                stderr: "",
+            }
+        } else if repo_path == "/ws/fail" {
+            std.sys.Output {
+                status: .Code { code: 1 },
+                stdout: "",
+                stderr: "fatal: could not read from remote\n",
+            }
+        } else if repo_path == "/ws/empty_ok" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "",
+                stderr: "",
+            }
+        } else {
+            fail std.sys.io(std.sys.IoKind.NotFound, repo_path)
+        }
+    }
+}
+
+test "run_batch fetch preserves order and reports per-repo errors" {
+    provide { std.tasks.Tasks.Deterministic, FakeGitBatch } {
+        let paths: Vec<str> = ["/ws/ok", "/ws/fail", "/ws/empty_ok", "/ws/missing"]
+        let results = run_batch(paths.view_of(), .Fetch)
+        assert results.len() == 4
+
+        assert results[0].path == "/ws/ok"
+        assert results[0].ok
+        assert results[0].message == "fetched"
+
+        assert results[1].path == "/ws/fail"
+        assert !results[1].ok
+        assert results[1].message == "fatal: could not read from remote"
+
+        assert results[2].path == "/ws/empty_ok"
+        assert results[2].ok
+        assert results[2].message == "ok"
+
+        assert results[3].path == "/ws/missing"
+        assert !results[3].ok
+        assert results[3].message.contains("/ws/missing")
+    }
+}
+
+test "run_batch pull succeeds on healthy repo" {
+    provide { std.tasks.Tasks.Deterministic, FakeGitBatch } {
+        let paths: Vec<str> = ["/ws/ok"]
+        let results = run_batch(paths.view_of(), .Pull)
+        assert results.len() == 1
+        assert results[0].ok
+        assert results[0].action == .Pull
+        assert results[0].message == "Already up to date."
+    }
+}
+
+test "inspect_all inspects multiple repos in order" {
+    provide { std.tasks.Tasks.Deterministic, FakeGitBatch } {
+        let paths: Vec<str> = ["/ws/a", "/ws/b", "/ws/c"]
+        let statuses = inspect_all(paths.view_of())
+        assert statuses.len() == 3
+        assert statuses[0].path == "/ws/a"
+        assert statuses[1].path == "/ws/b"
+        assert statuses[2].path == "/ws/c"
+        assert statuses[0].branch == "main"
+        assert statuses[2].is_clean()
+    }
+}
+
+test "format_batch_result renders ok and error lines" {
+    let ok_res = BatchResult {
+        path: "/ws/a",
+        action: .Fetch,
+        ok: true,
+        message: "ok",
+    }
+    assert format_batch_result(ok_res) == "/ws/a  [fetch]  [OK]  ok"
+
+    let err_res = BatchResult {
+        path: "/ws/b",
+        action: .Pull,
+        ok: false,
+        message: "diverged",
+    }
+    assert format_batch_result(err_res) == "/ws/b  [pull]  [ERR]  diverged"
+}
