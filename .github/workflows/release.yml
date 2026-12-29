@@ -21,8 +21,6 @@ jobs:
         include:
           - os: ubuntu-latest
             host: linux-x86_64
-          - os: macos-15
-            host: macos-arm64
 
     steps:
       - name: Checkout repository
@@ -112,7 +110,14 @@ jobs:
 
           $installDir = Join-Path $env:RUNNER_TEMP "blood-install"
           Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
-          Add-Content -Path $env:GITHUB_PATH -Value $installDir
+          $bloodExe = Get-ChildItem -Path $installDir -Recurse -Filter "blood.exe" | Select-Object -First 1
+          if (-not $bloodExe) {
+            Write-Host "Archive contents:"
+            Get-ChildItem -Path $installDir -Recurse | ForEach-Object { $_.FullName }
+            throw "blood.exe not found inside $archive"
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $bloodExe.DirectoryName
+          & $bloodExe.FullName --version
 
       - name: Verify and build
         shell: pwsh
