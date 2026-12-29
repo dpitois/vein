@@ -1,0 +1,160 @@
+namespace vein
+
+/// Read-only supplementary details for a single Git repository.
+@derive(Eq, Show)
+pub struct RepoDetails {
+    stash_count: u64,
+    state_label: str,
+    worktree_count: u64,
+    recent_commits: Vec<str>,
+}
+
+/// Return an empty `RepoDetails` placeholder.
+pub fn RepoDetails.empty() -> RepoDetails {
+    RepoDetails {
+        stash_count: 0,
+        state_label: "",
+        worktree_count: 0,
+        recent_commits: [],
+    }
+}
+
+/// Parse `git stash list` output and return the number of stash entries.
+pub fn parse_stash_count(output: str) -> u64 {
+    let n: u64 = 0
+    for line in output.lines() {
+        if !line.trim().is_empty() {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Parse `git worktree list --porcelain` output and return the worktree count.
+pub fn parse_worktree_count(output: str) -> u64 {
+    let n: u64 = 0
+    for line in output.lines() {
+        if line.starts_with("worktree ") {
+            n += 1
+        }
+    }
+    n
+}
+
+/// Parse `git log -n N --oneline --no-decorate` output into short commit lines.
+pub fn parse_recent_commits(output: str) -> Vec<str> {
+    let commits: Vec<str> = []
+    for line in output.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() {
+            commits.push(trimmed)
+        }
+    }
+    commits
+}
+
+priv fn marker_exists(git_dir: str, name: str) -> bool needs { std.sys.Fs } {
+    let target = std.path.join(git_dir, name)
+    try {
+        std.sys.Fs.exists(target)?
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Detect in-progress repository operations from `.git` marker entries.
+pub fn detect_repo_state(path: str, branch: str) -> str needs { std.sys.Fs } {
+    let git_dir = std.path.join(path, ".git")
+    if marker_exists(git_dir, "MERGE_HEAD") {
+        return "MERGING"
+    }
+    if marker_exists(git_dir, "rebase-merge") || marker_exists(git_dir, "rebase-apply") {
+        return "REBASING"
+    }
+    if marker_exists(git_dir, "CHERRY_PICK_HEAD") {
+        return "CHERRY-PICKING"
+    }
+    if marker_exists(git_dir, "REVERT_HEAD") {
+        return "REVERTING"
+    }
+    if marker_exists(git_dir, "BISECT_LOG") {
+        return "BISECTING"
+    }
+    if branch == "(detached)" {
+        return "DETACHED HEAD"
+    }
+    ""
+}
+
+/// Collect stash count, special state, worktree count, and recent commits for `path`.
+pub fn inspect_details(path: str, branch: str) -> RepoDetails needs { std.sys.Fs, GitCmd } {
+    let state_label = detect_repo_state(path, branch)
+
+    let stash_args: Vec<str> = ["stash", "list"]
+    let stash_count: u64 = match try {
+        Option.Some(GitCmd.run(path, stash_args)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    } {
+        .Some(out) if out.status == (.Code { code: 0 }) => parse_stash_count(out.stdout),
+        _ => 0,
+    }
+
+    let wt_args: Vec<str> = ["worktree", "list", "--porcelain"]
+    let worktree_count: u64 = match try {
+        Option.Some(GitCmd.run(path, wt_args)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    } {
+        .Some(out) if out.status == (.Code { code: 0 }) => parse_worktree_count(out.stdout),
+        _ => 0,
+    }
+
+    let log_args: Vec<str> = ["log", "-n", "5", "--oneline", "--no-decorate"]
+    let recent_commits: Vec<str> = match try {
+        Option.Some(GitCmd.run(path, log_args)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    } {
+        .Some(out) if out.status == (.Code { code: 0 }) => parse_recent_commits(out.stdout),
+        _ => [],
+    }
+
+    RepoDetails {
+        stash_count,
+        state_label,
+        worktree_count,
+        recent_commits,
+    }
+}
+
+/// Load read-only details for all repositories in parallel using bounded
+/// structured concurrency (`max_concurrency = 8`), preserving input order.
+pub fn load_all_details(
+    paths: [str],
+    repos: [RepoStatus],
+) -> Vec<RepoDetails> needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    let all: Vec<RepoDetails> = Vec.with_capacity(paths.len())
+    scope(max_concurrency = 8) {
+        let tasks = Vec.new_linear<std.tasks.Task<RepoDetails, std.tasks.NoError>>()
+        for i in 0u64..paths.len() {
+            let task = fork {
+                let br = if i < repos.len() { repos[i].branch } else { "" }
+                inspect_details(paths[i], br)
+            }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task =>
+            let det = std.tasks.Task.join_ok(move task)
+            all.push(move det)
+        }
+    }
+    all
+}
+
+/// Format a shell-safe handoff command (`cd '...'`) for switching into a repository.
+pub fn format_handoff_command(path: str) -> str {
+    let safe = terminal.sanitize(path)
+    let escaped = safe.replace("'", "'\\''")
+    "cd '$escaped'"
+}

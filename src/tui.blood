@@ -33,8 +33,8 @@ pub enum TuiMsg {
     SelectBranch { idx: u64 },
     TogglePanel,
     Quit,
-    JobFinishedAll { repos: Vec<RepoStatus>, branches: Vec<Vec<BranchInfo>>, message: str },
-    JobFinishedOne { idx: u64, status: RepoStatus, branches: Vec<BranchInfo>, message: str },
+    JobFinishedAll { repos: Vec<RepoStatus>, branches: Vec<Vec<BranchInfo>>, details: Vec<RepoDetails>, message: str },
+    JobFinishedOne { idx: u64, status: RepoStatus, branches: Vec<BranchInfo>, details: RepoDetails, message: str },
     JobFailed { message: str },
 }
 
@@ -43,6 +43,7 @@ pub struct TuiState {
     root: str,
     repos: Vec<RepoStatus>,
     branches: Vec<Vec<BranchInfo>>,
+    details: Vec<RepoDetails>,
     selected_repo: u64,
     selected_branch: u64,
     panel: TuiPanel,
@@ -56,11 +57,12 @@ pub struct TuiState {
     last_message: str,
 }
 
-/// Scan `root` and load status + local branches for every repository in parallel.
+/// Scan `root` and load status + local branches + read-only details for every repository in parallel.
 pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.tasks.Tasks } fails { std.sys.IoError } {
     let paths = scan_repos(root)?
     let repos = inspect_all(paths.view_of())
     let branches = load_all_branches(paths.view_of())
+    let details = load_all_details(paths.view_of(), repos.view_of())
     let msg = if repos.len() == 0 {
         "No Git repositories found under $root"
     } else {
@@ -70,6 +72,7 @@ pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.task
         root: root.clone(),
         repos,
         branches,
+        details,
         selected_repo: 0,
         selected_branch: 0,
         panel: .Repos,
@@ -192,6 +195,7 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
             .JobFinishedAll {
                 repos: move loaded.repos,
                 branches: move loaded.branches,
+                details: move loaded.details,
                 message: "Refreshed $count repos",
             }
         },
@@ -199,11 +203,13 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
             let res = run_repo_action(path, action)
             let st = inspect_repo(path.clone())
             let br = list_branches(path)
+            let det = inspect_details(path, st.branch)
             let tag = if res.ok { "ok" } else { "err" }
             .JobFinishedOne {
                 idx,
                 status: move st,
                 branches: move br,
+                details: move det,
                 message: "${action.label()} [$tag]: ${res.message}",
             }
         },
@@ -220,9 +226,11 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
             }
             let next_statuses = inspect_all(paths.view_of())
             let next_branches = load_all_branches(paths.view_of())
+            let next_details = load_all_details(paths.view_of(), next_statuses.view_of())
             .JobFinishedAll {
                 repos: move next_statuses,
                 branches: move next_branches,
+                details: move next_details,
                 message: "${action.label()} all: $ok_count ok, $err_count failed",
             }
         },
@@ -230,11 +238,13 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
             let res = checkout_branch(path, branch)
             let st = inspect_repo(path.clone())
             let br = list_branches(path)
+            let det = inspect_details(path, st.branch)
             let tag = if res.ok { "ok" } else { "err" }
             .JobFinishedOne {
                 idx,
                 status: move st,
                 branches: move br,
+                details: move det,
                 message: "checkout [$tag]: ${res.message}",
             }
         },
@@ -242,12 +252,14 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
             let res = delete_branch(path, branch, force)
             let st = inspect_repo(path.clone())
             let br = list_branches(path)
+            let det = inspect_details(path, st.branch)
             let tag = if res.ok { "ok" } else { "err" }
             let verb = if force { "delete -D" } else { "delete -d" }
             .JobFinishedOne {
                 idx,
                 status: move st,
                 branches: move br,
+                details: move det,
                 message: "$verb [$tag]: ${res.message}",
             }
         },
@@ -275,18 +287,19 @@ pub fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             .Redraw
         },
         .Quit => .Quit,
-        .JobFinishedAll { repos, branches, message } => {
+        .JobFinishedAll { repos, branches, details, message } => {
             let keep_repo = s.selected_repo
             let keep_branch = s.selected_branch
             s.repos = move repos
             s.branches = move branches
+            s.details = move details
             s.busy = false
             clamp_selection_after_reload(mut s, keep_repo, keep_branch)
             ensure_selected_visible(mut s)
             s.last_message = move message
             .Redraw
         },
-        .JobFinishedOne { idx, status, branches, message } => {
+        .JobFinishedOne { idx, status, branches, details, message } => {
             s.busy = false
             if idx < s.repos.len() && s.repos[idx].path == status.path {
                 let _ = std.mem.replace(mut s.repos[idx], move status)
@@ -300,6 +313,9 @@ pub fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                             s.selected_branch = br_len - 1
                         }
                     }
+                }
+                if idx < s.details.len() {
+                    let _ = std.mem.replace(mut s.details[idx], move details)
                 }
             }
             ensure_selected_visible(mut s)
@@ -509,6 +525,12 @@ priv fn handle_pure_tui_key(mut s: TuiState, code: u32) -> Option<tui.Action> {
         let mode = if s.sort_priority { "priority" } else { "alpha" }
         s.last_message = "Sort: $mode"
         .Some(.Redraw)
+    } else if code == 99 {
+        if s.selected_repo < s.repos.len() {
+            let cmd = format_handoff_command(s.repos[s.selected_repo].path)
+            s.last_message = "Handoff: $cmd"
+        }
+        .Some(.Redraw)
     } else if code == 100 && s.panel == .Branches {
         .Some(prompt_delete_branch(mut s, false))
     } else if code == 68 && s.panel == .Branches {
@@ -684,7 +706,7 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
             let view_h = v.height().to_u64()
             let repo_rows = if view_h > 9 { view_h - 9 } else { 1 }
-            let branch_rows = if view_h > 16 { view_h - 16 } else { 1 }
+            let branch_rows = if view_h > 22 { view_h - 22 } else { 1 }
 
             // Left panel: Repositories.
             let repos_panel = tui.Box {
@@ -818,25 +840,51 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 // Bottom-right panel: Details & Activity.
                 let details_panel = tui.Box {
                     width: .Fill,
-                    height: .Fixed { cells: 8 },
+                    height: .Fixed { cells: 14 },
                     border: .Rounded,
                     border_color: quiet_ink,
                     padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
                 }
                 v.col(details_panel) { mut v =>
                     v.text("Details & Activity", tui.TextOptions { foreground: title_ink, bold: true })
-                    if s.selected_repo < s.repos.len() {
-                        let st = s.repos[s.selected_repo]
-                        v.text_untrusted("Path: ${st.path}", tui.TextOptions { width: .Fill })
-                        let up = if st.upstream.is_empty() { "none" } else { st.upstream }
-                        v.text_untrusted("Branch: ${st.branch}  Upstream: $up", tui.TextOptions { width: .Fill, foreground: quiet_ink })
-                        if st.error.is_empty() {
-                            v.text(
-                                "Staged: ${st.staged}  Modified: ${st.modified}  Untracked: ${st.untracked}",
-                                tui.TextOptions { width: .Fill },
+                    v.scroll("details_scroll", tui.Box { width: .Fill, height: .Fill }.to_scroll()) { mut v =>
+                        if s.selected_repo < s.repos.len() {
+                            let st = s.repos[s.selected_repo]
+                            let det = if s.selected_repo < s.details.len() {
+                                s.details[s.selected_repo].clone()
+                            } else {
+                                RepoDetails.empty()
+                            }
+                            let state_badge = if det.state_label.is_empty() {
+                                ""
+                            } else {
+                                "  [${det.state_label}]"
+                            }
+                            v.text_untrusted("Path: ${st.path}$state_badge", tui.TextOptions { width: .Fill, foreground: if det.state_label.is_empty() { title_ink } else { danger_ink } })
+                            let up = if st.upstream.is_empty() { "none" } else { st.upstream }
+                            let wt_info = if det.worktree_count > 1 {
+                                "  Worktrees: ${det.worktree_count}"
+                            } else {
+                                ""
+                            }
+                            v.text_untrusted(
+                                "Branch: ${st.branch}  Upstream: $up  Stash: ${det.stash_count}$wt_info",
+                                tui.TextOptions { width: .Fill, foreground: quiet_ink },
                             )
-                        } else {
-                            v.text_untrusted("Error: ${st.error}", tui.TextOptions { width: .Fill, foreground: danger_ink })
+                            if st.error.is_empty() {
+                                v.text(
+                                    "Staged: ${st.staged}  Modified: ${st.modified}  Untracked: ${st.untracked}",
+                                    tui.TextOptions { width: .Fill },
+                                )
+                            } else {
+                                v.text_untrusted("Error: ${st.error}", tui.TextOptions { width: .Fill, foreground: danger_ink })
+                            }
+                            if det.recent_commits.len() > 0 {
+                                v.text("Recent commits:", tui.TextOptions { width: .Fill, foreground: quiet_ink, bold: true })
+                                for c in det.recent_commits {
+                                    v.text_untrusted("  $c", tui.TextOptions { width: .Fill, foreground: quiet_ink })
+                                }
+                            }
                         }
                     }
                     v.divider(tui.DividerOptions {})
@@ -868,9 +916,9 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         } else if s.confirm_delete.is_some() {
             "y/Enter confirm delete • n/Esc cancel"
         } else if s.panel == .Branches {
-            "Tab panel • j/k move • Enter checkout • d/D del • f/F fetch • p/P pull • t theme • r refresh • q quit"
+            "Tab panel • j/k move • Enter checkout • d/D del • c cd • f/F fetch • p/P pull • t theme • r refresh • q quit"
         } else {
-            "Tab panel • j/k move • / search • v filter • s sort • f/F fetch • p/P pull • t theme • r refresh • q quit"
+            "Tab panel • j/k move • / search • v filter • s sort • c cd • f/F fetch • p/P pull • t theme • r refresh • q quit"
         }
         v.row(statusbar) { mut v =>
             v.text(" $panel_name ", tui.TextOptions { foreground: accent, bold: true })

@@ -2,26 +2,26 @@
 
 `vein` focuses on maintaining local Git workspaces across multiple repositories without trying to replace the `git` CLI.
 
-## In Progress
+## Completed
 
 ### 1. Triage & Filtering
-- State filters in CLI (`vein status`) and TUI: `dirty`, `behind`, `ahead`, `error`, and `gone` (repos with orphaned local branches).
-- Quick incremental search (`/`) in the TUI repository list (matching repository name, path, or branch).
-- Priority sorting so repositories requiring action (errors, dirty, behind, gone) appear before clean, up-to-date ones.
+- State filters in CLI (`vein status --dirty --behind --ahead --gone --error`) and TUI (`v`).
+- Quick incremental search (`/`) in the TUI repository list (matching repository path or branch).
+- Priority sorting (`--sort` in CLI, `s` in TUI) so repositories requiring action appear first.
 
 ### 2. Local Branch Hygiene
-- Detect and highlight local branches whose remote upstream has been deleted (`[gone]`).
-- Safe assisted branch deletion in the TUI using `git branch -d` by default with explicit confirmation (force `-D` only via a deliberate action).
-- Show commit age / staleness indicator for local branches so inactive branches are easy to spot.
-- CLI support for listing/pruning `[gone]` branches (`vein prune [--dry-run]`).
-
-## Planned
+- Detect and highlight local branches whose remote upstream has been deleted (`[gone]`), with repo badges and header counts.
+- Safe assisted branch deletion in the TUI using `git branch -d` by default with explicit confirmation (`d` / `D` for `-D`).
+- Relative commit age indicator (`%(committerdate:relative)`) for local branches.
+- CLI support for listing/pruning `[gone]` branches (`vein prune [--dry-run] [--force]`).
 
 ### 3. Better Read-Only Visibility in Details
-- Show **stash** entry count so shelved work is not forgotten before pulling.
-- Surface special repository states (`MERGING`, `REBASING`, `CHERRY-PICKING`, `DETACHED HEAD`) and linked **worktrees**.
-- Display the last 5–10 short commits for the selected branch.
-- Shortcut to open a shell or `$EDITOR` in the selected repository (or copy its path) to hand off cleanly to the `git` CLI.
+- **Stash** entry count displayed in the Details panel.
+- Special repository states (`MERGING`, `REBASING`, `CHERRY-PICKING`, `REVERTING`, `BISECTING`, `DETACHED HEAD`) and linked **worktree** count.
+- Display the last 5 short commits (`git log -n 5 --oneline --no-decorate`) for the selected repository.
+- Handoff shortcut (`c`) producing a shell-safe `cd '...'` command in the Details activity line.
+
+## Planned
 
 ### 4. Persistent Workspace Configuration
 - Lightweight user config file (e.g., `~/.config/vein/...`) for:

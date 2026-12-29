@@ -1,0 +1,91 @@
+namespace vein
+
+priv layer FakeGitDetails: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n",
+                stderr: "",
+            }
+        } else if verb == "for-each-ref" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "*\tmain\torigin/main\t\t1 hour ago\n",
+                stderr: "",
+            }
+        } else if verb == "stash" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "stash@{0}: WIP on main\nstash@{1}: debug logs\n",
+                stderr: "",
+            }
+        } else if verb == "worktree" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "worktree $repo_path\nHEAD abc\n\nworktree /tmp/wt2\nHEAD def\n",
+                stderr: "",
+            }
+        } else if verb == "log" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "abc1234 feat: add details panel\ndef5678 fix: parser edge case\n",
+                stderr: "",
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "",
+                stderr: "",
+            }
+        }
+    }
+}
+
+test "details parsers handle stash, worktrees, commits, and handoff quoting" {
+    assert parse_stash_count("stash@{0}: a\nstash@{1}: b\n") == 2
+    assert parse_stash_count("") == 0
+    assert parse_worktree_count("worktree /a\nHEAD 1\n\nworktree /b\nHEAD 2\n") == 2
+    let commits = parse_recent_commits("111 first\n222 second\n")
+    assert commits.len() == 2
+    assert commits[0] == "111 first"
+    assert format_handoff_command("/ws/my'repo") == "cd '/ws/my'\\''repo'"
+}
+
+test "detect_repo_state identifies MERGING, REBASING, CHERRY-PICKING, and DETACHED HEAD" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ws/m/.git/MERGE_HEAD")?
+        assert detect_repo_state("/ws/m", "main") == "MERGING"
+
+        std.sys.Fs.make_dir_all("/ws/r/.git/rebase-merge")?
+        assert detect_repo_state("/ws/r", "main") == "REBASING"
+
+        std.sys.Fs.make_dir_all("/ws/cp/.git/CHERRY_PICK_HEAD")?
+        assert detect_repo_state("/ws/cp", "main") == "CHERRY-PICKING"
+
+        std.sys.Fs.make_dir_all("/ws/d/.git")?
+        assert detect_repo_state("/ws/d", "(detached)") == "DETACHED HEAD"
+        assert detect_repo_state("/ws/d", "main") == ""
+    }
+}
+
+test "tui details panel renders stash, state, worktrees, commits, and handoff key (c)" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitDetails } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git/MERGE_HEAD")?
+
+        let state = TuiState.load("/ws")?
+        let app = tui.TestApp.new<TuiMsg>(120u16, 36u16)
+        let _ = app.draw { mut v => draw_tui(mut state, mut v) }
+
+        assert app.contains("[MERGING]")
+        assert app.contains("Stash: 2")
+        assert app.contains("Worktrees: 2")
+        assert app.contains("Recent commits:")
+        assert app.contains("abc1234 feat: add details panel")
+        assert app.contains("Loaded 1 repos")
+
+        assert handle_tui_key(mut state, 99) == .Redraw
+        assert state.last_message == "Handoff: cd '/ws/alpha'"
+    }
+}
