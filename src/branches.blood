@@ -9,6 +9,28 @@ pub struct BranchInfo {
     ahead: u64,
     behind: u64,
     gone: bool,
+    last_commit: str,
+}
+
+/// Return true if any branch in `branches` tracks a deleted remote upstream (`[gone]`).
+pub fn has_gone_branch(branches: [BranchInfo]) -> bool {
+    for b in branches {
+        if b.gone {
+            return true
+        }
+    }
+    false
+}
+
+/// Count local branches tracking a deleted remote upstream (`[gone]`).
+pub fn count_gone_branches(branches: [BranchInfo]) -> u64 {
+    let n: u64 = 0
+    for b in branches {
+        if b.gone {
+            n += 1
+        }
+    }
+    n
 }
 
 priv fn parse_track(track: str) -> (u64, u64, bool) {
@@ -36,7 +58,7 @@ priv fn parse_track(track: str) -> (u64, u64, bool) {
 }
 
 /// Parse output of:
-/// `git for-each-ref --format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track) refs/heads`
+/// `git for-each-ref --format=%(HEAD)%09%(refname:short)%09%(upstream:short)%09%(upstream:track)%09%(committerdate:relative) refs/heads`
 pub fn parse_branches(output: str) -> Vec<BranchInfo> {
     let branches: Vec<BranchInfo> = []
     let lines = output.lines()
@@ -55,6 +77,7 @@ pub fn parse_branches(output: str) -> Vec<BranchInfo> {
         }
         let upstream = if cols.len() >= 3 { cols[2].trim() } else { "" }
         let track = if cols.len() >= 4 { cols[3].trim() } else { "" }
+        let last_commit = if cols.len() >= 5 { cols[4].trim() } else { "" }
         let (ahead, behind, gone) = parse_track(track)
         branches.push(BranchInfo {
             name,
@@ -63,6 +86,7 @@ pub fn parse_branches(output: str) -> Vec<BranchInfo> {
             ahead,
             behind,
             gone,
+            last_commit,
         })
     }
     branches
@@ -72,7 +96,7 @@ pub fn parse_branches(output: str) -> Vec<BranchInfo> {
 pub fn list_branches(path: str) -> Vec<BranchInfo> needs { GitCmd } {
     let args: Vec<str> = [
         "for-each-ref",
-        "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)\t%(upstream:track)",
+        "--format=%(HEAD)\t%(refname:short)\t%(upstream:short)\t%(upstream:track)\t%(committerdate:relative)",
         "refs/heads",
     ]
     let out = try {
@@ -144,21 +168,118 @@ pub fn checkout_branch(path: str, branch: str) -> CheckoutResult needs { GitCmd 
     }
 }
 
+/// Outcome of deleting a local branch.
+@derive(Eq, Show)
+pub struct DeleteBranchResult {
+    path: str,
+    branch: str,
+    forced: bool,
+    ok: bool,
+    message: str,
+}
+
+/// Delete a local branch in `path` using `git branch -d` (or `-D` when `force` is true).
+pub fn delete_branch(path: str, branch: str, force: bool) -> DeleteBranchResult needs { GitCmd } {
+    let flag = if force { "-D" } else { "-d" }
+    let args: Vec<str> = ["branch", flag.clone(), "--end-of-options", branch.clone()]
+    let out = try {
+        GitCmd.run(path, args)?
+    } catch {
+        e => {
+            return DeleteBranchResult {
+                path: path.clone(),
+                branch: branch.clone(),
+                forced: force,
+                ok: false,
+                message: "delete io error (${e.path})",
+            }
+        }
+    }
+
+    match out.status {
+        .Code { code } if code == 0 => {
+            let trimmed = out.stdout.trim()
+            let msg = if trimmed.is_empty() {
+                "deleted $branch"
+            } else {
+                trimmed
+            }
+            DeleteBranchResult {
+                path: path.clone(),
+                branch: branch.clone(),
+                forced: force,
+                ok: true,
+                message: msg,
+            }
+        },
+        .Code { code } => {
+            let detail = out.stderr.trim()
+            let msg = if detail.is_empty() {
+                "git branch $flag exited with code $code"
+            } else {
+                detail
+            }
+            DeleteBranchResult {
+                path: path.clone(),
+                branch: branch.clone(),
+                forced: force,
+                ok: false,
+                message: msg,
+            }
+        },
+        .Signal { number } => DeleteBranchResult {
+            path: path.clone(),
+            branch: branch.clone(),
+            forced: force,
+            ok: false,
+            message: "delete killed by signal $number",
+        },
+        .Unknown => DeleteBranchResult {
+            path: path.clone(),
+            branch: branch.clone(),
+            forced: force,
+            ok: false,
+            message: "delete exited with unknown status",
+        },
+    }
+}
+
+/// Load local branches for all repositories in parallel using bounded
+/// structured concurrency (`max_concurrency = 8`), preserving input order.
+pub fn load_all_branches(paths: [str]) -> Vec<Vec<BranchInfo>> needs { GitCmd, std.tasks.Tasks } {
+    let all: Vec<Vec<BranchInfo>> = Vec.with_capacity(paths.len())
+    scope(max_concurrency = 8) {
+        let tasks = Vec.new_linear<std.tasks.Task<Vec<BranchInfo>, std.tasks.NoError>>()
+        for i in 0u64..paths.len() {
+            let task = fork { list_branches(paths[i]) }
+            tasks.push_linear(move task)
+        }
+        tasks.drain_with { move task =>
+            let list = std.tasks.Task.join_ok(move task)
+            all.push(move list)
+        }
+    }
+    all
+}
+
 /// Format a branch entry for plain or TUI list rendering.
 pub fn format_branch_line(b: BranchInfo) -> str {
     let marker = if b.is_current { "*" } else { " " }
     let line = "$marker ${b.name}"
     if b.upstream.is_empty() {
         line.push("  [local]")
-        return line
-    }
-    line.push(" -> ${b.upstream}")
-    if b.gone {
-        line.push("  [gone]")
-    } else if b.ahead > 0 || b.behind > 0 {
-        line.push("  ↑${b.ahead} ↓${b.behind}")
     } else {
-        line.push("  ✓")
+        line.push(" -> ${b.upstream}")
+        if b.gone {
+            line.push("  [gone]")
+        } else if b.ahead > 0 || b.behind > 0 {
+            line.push("  ↑${b.ahead} ↓${b.behind}")
+        } else {
+            line.push("  ✓")
+        }
+    }
+    if !b.last_commit.is_empty() {
+        line.push("  (${b.last_commit})")
     }
     line
 }

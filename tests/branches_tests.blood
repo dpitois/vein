@@ -15,6 +15,18 @@ priv layer FakeGitBranches: GitCmd {
                 stdout: "",
                 stderr: "",
             }
+        } else if verb == "branch" && args.len() >= 4 && args[1] == "-d" && args[2] == "--end-of-options" && args[3] == "feat/tui" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "Deleted branch feat/tui (was abc1234).\n",
+                stderr: "",
+            }
+        } else if verb == "branch" && args.len() >= 4 && args[1] == "-D" && args[2] == "--end-of-options" && args[3] == "fix/parser" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "Deleted branch fix/parser (was def5678).\n",
+                stderr: "",
+            }
         } else {
             std.sys.Output {
                 status: .Code { code: 1 },
@@ -25,8 +37,8 @@ priv layer FakeGitBranches: GitCmd {
     }
 }
 
-test "parse_branches parses current, upstream, ahead/behind, and gone states" {
-    let raw = "*\tmain\torigin/main\t[ahead 3, behind 2]\n \tfeat/x\torigin/feat/x\t[ahead 1]\n \tlocal-only\t\t\n \told\torigin/old\t[gone]\n"
+test "parse_branches parses current, upstream, ahead/behind, gone, and relative commit age" {
+    let raw = "*\tmain\torigin/main\t[ahead 3, behind 2]\t2 hours ago\n \tfeat/x\torigin/feat/x\t[ahead 1]\t3 days ago\n \tlocal-only\t\t\t\n \told\torigin/old\t[gone]\t4 months ago\n"
     let branches = parse_branches(raw)
     assert branches.len() == 4
 
@@ -36,20 +48,27 @@ test "parse_branches parses current, upstream, ahead/behind, and gone states" {
     assert branches[0].ahead == 3
     assert branches[0].behind == 2
     assert !branches[0].gone
+    assert branches[0].last_commit == "2 hours ago"
 
     assert branches[1].name == "feat/x"
     assert !branches[1].is_current
     assert branches[1].ahead == 1
     assert branches[1].behind == 0
+    assert branches[1].last_commit == "3 days ago"
 
     assert branches[2].name == "local-only"
     assert branches[2].upstream == ""
+    assert branches[2].last_commit == ""
 
     assert branches[3].name == "old"
     assert branches[3].gone
+    assert branches[3].last_commit == "4 months ago"
+
+    assert has_gone_branch(branches.view_of())
+    assert count_gone_branches(branches.view_of()) == 1
 }
 
-test "list_branches and checkout_branch use injected GitCmd layer" {
+test "list_branches, checkout_branch, and delete_branch use injected GitCmd layer" {
     provide { FakeGitBranches } {
         let branches = list_branches("/ws/app")
         assert branches.len() == 3
@@ -65,10 +84,23 @@ test "list_branches and checkout_branch use injected GitCmd layer" {
         let err_res = checkout_branch("/ws/app", "missing")
         assert !err_res.ok
         assert err_res.message.contains("pathspec did not match")
+
+        let del_safe = delete_branch("/ws/app", "feat/tui", false)
+        assert del_safe.ok
+        assert !del_safe.forced
+        assert del_safe.message.contains("Deleted branch feat/tui")
+
+        let del_force = delete_branch("/ws/app", "fix/parser", true)
+        assert del_force.ok
+        assert del_force.forced
+        assert del_force.message.contains("Deleted branch fix/parser")
+
+        let del_err = delete_branch("/ws/app", "missing", false)
+        assert !del_err.ok
     }
 }
 
-test "format_branch_line formats current, tracking, and gone branches" {
+test "format_branch_line formats current, tracking, gone, and relative commit age" {
     let cur = BranchInfo {
         name: "main",
         is_current: true,
@@ -76,6 +108,7 @@ test "format_branch_line formats current, tracking, and gone branches" {
         ahead: 2,
         behind: 1,
         gone: false,
+        last_commit: "",
     }
     assert format_branch_line(cur) == "* main -> origin/main  ↑2 ↓1"
 
@@ -86,8 +119,9 @@ test "format_branch_line formats current, tracking, and gone branches" {
         ahead: 0,
         behind: 0,
         gone: false,
+        last_commit: "1 day ago",
     }
-    assert format_branch_line(synced) == "  stable -> origin/stable  ✓"
+    assert format_branch_line(synced) == "  stable -> origin/stable  ✓  (1 day ago)"
 
     let local_only = BranchInfo {
         name: "scratch",
@@ -96,6 +130,7 @@ test "format_branch_line formats current, tracking, and gone branches" {
         ahead: 0,
         behind: 0,
         gone: false,
+        last_commit: "",
     }
     assert format_branch_line(local_only) == "  scratch  [local]"
 
@@ -106,6 +141,7 @@ test "format_branch_line formats current, tracking, and gone branches" {
         ahead: 0,
         behind: 0,
         gone: true,
+        last_commit: "3 weeks ago",
     }
-    assert format_branch_line(gone) == "  old -> origin/old  [gone]"
+    assert format_branch_line(gone) == "  old -> origin/old  [gone]  (3 weeks ago)"
 }

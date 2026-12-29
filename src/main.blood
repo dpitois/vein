@@ -10,15 +10,16 @@ pub struct CliError {
 @derive(Eq, Show)
 pub enum CliCommand {
     Scan { root: str },
-    Status { root: str },
+    Status { root: str, filter: StatusCliFilter },
     Fetch { root: str },
     Pull { root: str },
+    Prune { root: str, dry_run: bool, force: bool },
     Help,
 }
 
 /// Return CLI usage text.
 pub fn usage_text() -> str {
-    "vein - manage Git repositories in a workspace\n\nUsage:\n  vein scan [root]                  List Git repositories under root (default: .)\n  vein status [root]                Show branch, changes, and ahead/behind counts\n  vein fetch [root]                 Run git fetch --all --prune in parallel\n  vein pull [root]                  Run git pull --ff-only in parallel\n  vein ui [root] [--theme NAME]     Open interactive multi-panel TUI (alias: tui)\n  vein --help                       Show this help message\n\nThemes:\n  default (dark), nord, monokai, tokyo\n"
+    "vein - manage Git repositories in a workspace\n\nUsage:\n  vein scan [root]                  List Git repositories under root (default: .)\n  vein status [root] [options]      Show branch, changes, and ahead/behind counts\n                                    Options: --dirty --behind --ahead --gone --error --sort\n  vein fetch [root]                 Run git fetch --all --prune in parallel\n  vein pull [root]                  Run git pull --ff-only in parallel\n  vein prune [root] [options]       Delete local branches whose upstream is [gone]\n                                    Options: --dry-run --force\n  vein ui [root] [--theme NAME]     Open interactive multi-panel TUI (alias: tui)\n  vein --help                       Show this help message\n\nThemes:\n  default (dark), nord, monokai, tokyo\n"
 }
 
 priv fn usage_text_styled(color: bool) -> str {
@@ -30,14 +31,19 @@ priv fn usage_text_styled(color: bool) -> str {
     out.push(style_cyan("vein scan [root]", color))
     out.push("                List Git repositories under root (default: .)\n")
     out.push("  ")
-    out.push(style_cyan("vein status [root]", color))
-    out.push("              Show branch, changes, and ahead/behind counts\n")
+    out.push(style_cyan("vein status [root] [options]", color))
+    out.push("    Show branch, changes, and ahead/behind counts\n")
+    out.push("                                  Options: --dirty --behind --ahead --gone --error --sort\n")
     out.push("  ")
     out.push(style_cyan("vein fetch [root]", color))
     out.push("               Run git fetch --all --prune in parallel\n")
     out.push("  ")
     out.push(style_cyan("vein pull [root]", color))
     out.push("                Run git pull --ff-only in parallel\n")
+    out.push("  ")
+    out.push(style_cyan("vein prune [root] [options]", color))
+    out.push("     Delete local branches whose upstream is [gone]\n")
+    out.push("                                  Options: --dry-run --force\n")
     out.push("  ")
     out.push(style_cyan("vein ui [root] [--theme NAME]", color))
     out.push("   Open interactive multi-panel TUI (alias: tui)\n")
@@ -102,6 +108,74 @@ priv fn parse_ui_args(args: [str]) -> (str, ThemeName, str, bool) fails { CliErr
     (root, theme, warning, show_help)
 }
 
+priv fn parse_status_args(args: [str]) -> CliCommand fails { CliError } {
+    let root = "."
+    let saw_root = false
+    let filter = StatusCliFilter {
+        dirty: false,
+        behind: false,
+        ahead: false,
+        gone: false,
+        err: false,
+        sort_priority: false,
+    }
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-h" || arg == "--help" || arg == "help" {
+            return .Help
+        } else if arg == "--dirty" {
+            filter.dirty = true
+        } else if arg == "--behind" {
+            filter.behind = true
+        } else if arg == "--ahead" {
+            filter.ahead = true
+        } else if arg == "--gone" {
+            filter.gone = true
+        } else if arg == "--error" {
+            filter.err = true
+        } else if arg == "--sort" {
+            filter.sort_priority = true
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown option '${terminal.sanitize(arg)}'" }
+        } else if !saw_root {
+            root = arg.clone()
+            saw_root = true
+        } else {
+            fail CliError { message: "too many arguments" }
+        }
+        i += 1
+    }
+    .Status { root, filter }
+}
+
+priv fn parse_prune_args(args: [str]) -> CliCommand fails { CliError } {
+    let root = "."
+    let saw_root = false
+    let dry_run = false
+    let force = false
+    let i: u64 = 1
+    while i < args.len() {
+        let arg = args[i]
+        if arg == "-h" || arg == "--help" || arg == "help" {
+            return .Help
+        } else if arg == "--dry-run" {
+            dry_run = true
+        } else if arg == "--force" {
+            force = true
+        } else if arg.starts_with("-") {
+            fail CliError { message: "unknown option '${terminal.sanitize(arg)}'" }
+        } else if !saw_root {
+            root = arg.clone()
+            saw_root = true
+        } else {
+            fail CliError { message: "too many arguments" }
+        }
+        i += 1
+    }
+    .Prune { root, dry_run, force }
+}
+
 /// Parse non-interactive command-line arguments (where `args[0]` is the first
 /// argument, not the executable name).
 pub fn parse_args(args: [str]) -> CliCommand fails { CliError } {
@@ -111,6 +185,12 @@ pub fn parse_args(args: [str]) -> CliCommand fails { CliError } {
     let verb = args[0]
     if verb == "-h" || verb == "--help" || verb == "help" {
         return .Help
+    }
+    if verb == "status" {
+        return parse_status_args(args)?
+    }
+    if verb == "prune" {
+        return parse_prune_args(args)?
     }
     if args.len() >= 2 && (args[1] == "-h" || args[1] == "--help" || args[1] == "help") {
         return .Help
@@ -124,8 +204,6 @@ pub fn parse_args(args: [str]) -> CliCommand fails { CliError } {
     let root = if args.len() == 2 { args[1].clone() } else { "." }
     if verb == "scan" {
         .Scan { root }
-    } else if verb == "status" {
-        .Status { root }
     } else if verb == "fetch" {
         .Fetch { root }
     } else if verb == "pull" {
@@ -210,17 +288,34 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
             }
             0
         },
-        .Status { root } => {
+        .Status { root, filter } => {
             let .Some(repos) = scan_or_report(root) else { return 1 }
             if repos.len() == 0 {
                 write_line_out("no git repositories found under ${terminal.sanitize(root)}")
                 return 0
             }
             let statuses = inspect_all(repos.view_of())
+            let branches: Vec<Vec<BranchInfo>> = if filter.needs_branches() {
+                load_all_branches(repos.view_of())
+            } else {
+                []
+            }
+            let empty_br: Vec<BranchInfo> = []
+            let indices: Vec<u64> = []
+            for i in 0u64..statuses.len() {
+                let br = if i < branches.len() { branches[i].view_of() } else { empty_br.view_of() }
+                if filter.matches(statuses[i], br) {
+                    indices.push(i)
+                }
+            }
+            if filter.sort_priority {
+                sort_indices_by_priority(mut indices, statuses.view_of(), branches.view_of())
+            }
             let clean_count: u64 = 0
             let dirty_count: u64 = 0
             let err_count: u64 = 0
-            for st in statuses {
+            for idx in indices {
+                let st = statuses[idx]
                 if !st.error.is_empty() {
                     err_count += 1
                 } else if st.is_clean() {
@@ -228,14 +323,26 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
                 } else {
                     dirty_count += 1
                 }
-                if color {
-                    write_line_out(format_status_styled(st, true))
+                let line = if color {
+                    format_status_styled(st, true)
                 } else {
-                    write_line_out(format_status(st))
+                    format_status(st)
                 }
+                if filter.needs_branches() && idx < branches.len() {
+                    let gone_n = count_gone_branches(branches[idx].view_of())
+                    if gone_n > 0 {
+                        let badge = if color {
+                            style_red("  [gone:$gone_n]", true)
+                        } else {
+                            "  [gone:$gone_n]"
+                        }
+                        line.push(badge)
+                    }
+                }
+                write_line_out(line)
             }
             if color {
-                let summary = "\n✨ ${statuses.len()} repos: "
+                let summary = "\n✨ ${indices.len()} repos: "
                 summary.push(style_green("$clean_count clean", true))
                 summary.push(", ")
                 summary.push(style_yellow("$dirty_count dirty", true))
@@ -249,7 +356,83 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
         },
         .Fetch { root } => run_batch_cli(root, .Fetch, color),
         .Pull { root } => run_batch_cli(root, .Pull, color),
+        .Prune { root, dry_run, force } => run_prune_cli(root, dry_run, force, color),
     }
+}
+
+priv fn run_prune_cli(
+    root: str,
+    dry_run: bool,
+    force: bool,
+    color: bool,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio, GitCmd, std.tasks.Tasks } {
+    let .Some(repos) = scan_or_report(root) else { return 1 }
+    if repos.len() == 0 {
+        write_line_out("no git repositories found under ${terminal.sanitize(root)}")
+        return 0
+    }
+    let all_branches = load_all_branches(repos.view_of())
+    let found_count: u64 = 0
+    let ok_count: u64 = 0
+    let fail_count: u64 = 0
+
+    for i in 0u64..repos.len() {
+        let repo = repos[i]
+        let branches = if i < all_branches.len() { all_branches[i].view_of() } else { continue }
+        for b in branches {
+            if !b.gone || b.is_current {
+                continue
+            }
+            found_count += 1
+            let safe_repo = terminal.sanitize(repo)
+            let safe_br = terminal.sanitize(b.name)
+            if dry_run {
+                let flag = if force { "-D" } else { "-d" }
+                if color {
+                    write_line_out("🧹 ${style_bold(safe_repo, true)}  ${style_yellow("would delete $safe_br ($flag)", true)}")
+                } else {
+                    write_line_out("$safe_repo  [prune]  [DRY-RUN]  would delete $safe_br ($flag)")
+                }
+            } else {
+                let res = delete_branch(repo, b.name, force)
+                let safe_msg = terminal.sanitize(res.message)
+                if res.ok {
+                    ok_count += 1
+                    if color {
+                        write_line_out("🧹 ${style_bold(safe_repo, true)}  ${style_green(safe_msg, true)}")
+                    } else {
+                        write_line_out("$safe_repo  [prune]  [OK]  $safe_msg")
+                    }
+                } else {
+                    fail_count += 1
+                    if color {
+                        write_line_out("❌ ${style_bold(safe_repo, true)}  ${style_red(safe_msg, true)}")
+                    } else {
+                        write_line_out("$safe_repo  [prune]  [ERR]  $safe_msg")
+                    }
+                }
+            }
+        }
+    }
+
+    if found_count == 0 {
+        write_line_out("no [gone] local branches to prune")
+        return 0
+    }
+    if color {
+        if dry_run {
+            write_line_out(style_dim("\nDry run: $found_count branch(es) would be deleted", true))
+        } else {
+            let summary = "\n🧹 Pruned: "
+            summary.push(style_green("$ok_count deleted", true))
+            if fail_count > 0 {
+                summary.push(", ")
+                summary.push(style_red("$fail_count failed", true))
+            }
+            write_line_out(summary)
+        }
+    }
+    if fail_count > 0 { 1 } else { 0 }
 }
 
 priv fn run_batch_cli(root: str, action: BatchAction, color: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio, GitCmd, std.tasks.Tasks } {

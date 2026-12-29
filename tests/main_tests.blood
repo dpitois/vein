@@ -36,7 +36,29 @@ test "parse_args handles commands, default root, help, and errors" {
     assert parse_args(scan_default.view_of())? == .Scan { root: "." }
 
     let status_path: Vec<str> = ["status", "/ws"]
-    assert parse_args(status_path.view_of())? == .Status { root: "/ws" }
+    let default_filter = StatusCliFilter {
+        dirty: false,
+        behind: false,
+        ahead: false,
+        gone: false,
+        err: false,
+        sort_priority: false,
+    }
+    assert parse_args(status_path.view_of())? == .Status { root: "/ws", filter: default_filter }
+
+    let status_flags: Vec<str> = ["status", "--dirty", "--gone", "--sort", "/ws"]
+    let active_filter = StatusCliFilter {
+        dirty: true,
+        behind: false,
+        ahead: false,
+        gone: true,
+        err: false,
+        sort_priority: true,
+    }
+    assert parse_args(status_flags.view_of())? == .Status { root: "/ws", filter: active_filter }
+
+    let prune_cmd: Vec<str> = ["prune", "/ws", "--dry-run", "--force"]
+    assert parse_args(prune_cmd.view_of())? == .Prune { root: "/ws", dry_run: true, force: true }
 
     let fetch_path: Vec<str> = ["fetch", "/ws"]
     assert parse_args(fetch_path.view_of())? == .Fetch { root: "/ws" }

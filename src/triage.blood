@@ -1,0 +1,200 @@
+namespace vein
+
+/// Repository filter used for CLI triage and the interactive TUI list.
+@derive(Copy, Eq, Show)
+pub enum StatusFilter {
+    All,
+    Attention,
+    Dirty,
+    Behind,
+    Ahead,
+    Gone,
+    Error,
+}
+
+/// Short lowercase label for status bar and summaries.
+pub fn StatusFilter.label(f: StatusFilter) -> str {
+    match f {
+        .All => "all",
+        .Attention => "attention",
+        .Dirty => "dirty",
+        .Behind => "behind",
+        .Ahead => "ahead",
+        .Gone => "gone",
+        .Error => "err",
+    }
+}
+
+/// Cycle to the next TUI status filter.
+pub fn StatusFilter.next(f: StatusFilter) -> StatusFilter {
+    match f {
+        .All => .Attention,
+        .Attention => .Dirty,
+        .Dirty => .Behind,
+        .Behind => .Ahead,
+        .Ahead => .Gone,
+        .Gone => .Error,
+        .Error => .All,
+    }
+}
+
+/// Return true when a repository matches `f`.
+pub fn StatusFilter.matches(f: StatusFilter, st: RepoStatus, branches: [BranchInfo]) -> bool {
+    let has_gone = has_gone_branch(branches)
+    match f {
+        .All => true,
+        .Attention => !st.error.is_empty() || !st.is_clean() || st.behind > 0 || has_gone,
+        .Dirty => st.error.is_empty() && !st.is_clean(),
+        .Behind => st.error.is_empty() && st.behind > 0,
+        .Ahead => st.error.is_empty() && st.ahead > 0,
+        .Gone => has_gone,
+        .Error => !st.error.is_empty(),
+    }
+}
+
+/// Triage priority rank (lower values appear first when priority sorting is enabled).
+pub fn repo_priority(st: RepoStatus, branches: [BranchInfo]) -> u64 {
+    if !st.error.is_empty() {
+        0
+    } else if !st.is_clean() {
+        1
+    } else if st.behind > 0 {
+        2
+    } else if has_gone_branch(branches) {
+        3
+    } else if st.ahead > 0 {
+        4
+    } else {
+        5
+    }
+}
+
+/// Return an ASCII-lowercased copy of `s` for case-insensitive matching.
+priv fn ascii_lower(s: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch >= 65u8 && ch <= 90u8 {
+            b.push_byte(ch + 32u8)
+        } else {
+            b.push_byte(ch)
+        }
+    }
+    (try b.to_str()).ok() ?? s.clone()
+}
+
+/// Return true when `st` matches a case-insensitive substring `query`
+/// against its path or current branch name.
+pub fn matches_search(query: str, st: RepoStatus) -> bool {
+    let trimmed = query.trim()
+    if trimmed.is_empty() {
+        return true
+    }
+    let needle = ascii_lower(trimmed)
+    let path_l = ascii_lower(st.path)
+    if path_l.contains(needle) {
+        return true
+    }
+    let br_l = ascii_lower(st.branch)
+    br_l.contains(needle)
+}
+
+/// Filter options for `vein status`.
+@derive(Copy, Eq, Show)
+pub struct StatusCliFilter {
+    dirty: bool,
+    behind: bool,
+    ahead: bool,
+    gone: bool,
+    err: bool,
+    sort_priority: bool,
+}
+
+/// Return true when no specific state filter flag is active.
+pub fn StatusCliFilter.is_any_all(f: StatusCliFilter) -> bool {
+    !f.dirty && !f.behind && !f.ahead && !f.gone && !f.err
+}
+
+/// Return true when `f` requires loading local branches (for `[gone]` checks or sorting).
+pub fn StatusCliFilter.needs_branches(f: StatusCliFilter) -> bool {
+    f.gone || f.sort_priority
+}
+
+/// Return true when a repository matches the CLI OR-filter flags.
+pub fn StatusCliFilter.matches(f: StatusCliFilter, st: RepoStatus, branches: [BranchInfo]) -> bool {
+    if f.is_any_all() {
+        return true
+    }
+    if f.err && !st.error.is_empty() {
+        return true
+    }
+    if f.dirty && st.error.is_empty() && !st.is_clean() {
+        return true
+    }
+    if f.behind && st.error.is_empty() && st.behind > 0 {
+        return true
+    }
+    if f.ahead && st.error.is_empty() && st.ahead > 0 {
+        return true
+    }
+    if f.gone && has_gone_branch(branches) {
+        return true
+    }
+    false
+}
+
+/// Sort repository indices stably by `repo_priority` (ascending).
+pub fn sort_indices_by_priority(
+    mut indices: Vec<u64>,
+    repos: [RepoStatus],
+    branches: [Vec<BranchInfo>],
+) {
+    let n = indices.len()
+    if n < 2 {
+        return
+    }
+    let empty_br: Vec<BranchInfo> = []
+    let i: u64 = 1
+    while i < n {
+        let key = indices[i]
+        let key_br = if key < branches.len() { branches[key].view_of() } else { empty_br.view_of() }
+        let key_prio = repo_priority(repos[key], key_br)
+        let j = i
+        while j > 0 {
+            let prev = indices[j - 1]
+            let prev_br = if prev < branches.len() { branches[prev].view_of() } else { empty_br.view_of() }
+            let prev_prio = repo_priority(repos[prev], prev_br)
+            if prev_prio <= key_prio {
+                break
+            }
+            indices[j] = prev
+            j -= 1
+        }
+        indices[j] = key
+        i += 1
+    }
+}
+
+/// Return the ordered list of indices into `repos` visible under the active
+/// TUI filter, search query, and sort mode.
+pub fn visible_repo_indices(
+    repos: [RepoStatus],
+    branches: [Vec<BranchInfo>],
+    filter: StatusFilter,
+    query: str,
+    sort_by_priority: bool,
+) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    let empty_br: Vec<BranchInfo> = []
+    for i in 0u64..repos.len() {
+        let st = repos[i]
+        let br = if i < branches.len() { branches[i].view_of() } else { empty_br.view_of() }
+        if filter.matches(st, br) && matches_search(query, st) {
+            indices.push(i)
+        }
+    }
+    if sort_by_priority {
+        sort_indices_by_priority(mut indices, repos, branches)
+    }
+    indices
+}

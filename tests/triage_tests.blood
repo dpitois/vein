@@ -1,0 +1,235 @@
+namespace vein
+
+priv layer FakeGitTriage: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            if repo_path == "/ws/clean" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -0\n",
+                    stderr: "",
+                }
+            } else if repo_path == "/ws/dirty" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "# branch.head feat/ui\n1 .M N... 1 1 1 a b f.txt\n",
+                    stderr: "",
+                }
+            } else if repo_path == "/ws/behind" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "# branch.head main\n# branch.upstream origin/main\n# branch.ab +0 -3\n",
+                    stderr: "",
+                }
+            } else {
+                std.sys.Output {
+                    status: .Code { code: 128 },
+                    stdout: "",
+                    stderr: "fatal: corrupt repo\n",
+                }
+            }
+        } else if verb == "for-each-ref" {
+            if repo_path == "/ws/clean" {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "*\tmain\torigin/main\t\t2 hours ago\n \told/merged\torigin/old/merged\t[gone]\t3 weeks ago\n",
+                    stderr: "",
+                }
+            } else {
+                std.sys.Output {
+                    status: .Code { code: 0 },
+                    stdout: "*\tmain\torigin/main\t\t1 day ago\n",
+                    stderr: "",
+                }
+            }
+        } else if verb == "branch" && args.len() >= 4 && args[2] == "--end-of-options" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "Deleted branch ${args[3]}.\n",
+                stderr: "",
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "ok\n",
+                stderr: "",
+            }
+        }
+    }
+}
+
+test "triage filter cycling, priority sort, and case-insensitive search work" {
+    let clean = RepoStatus {
+        path: "/ws/alpha",
+        branch: "main",
+        upstream: "origin/main",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: "",
+    }
+    let dirty = RepoStatus {
+        path: "/ws/Beta",
+        branch: "feat/Search",
+        upstream: "",
+        staged: 0,
+        modified: 1,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: "",
+    }
+    let behind = RepoStatus {
+        path: "/ws/gamma",
+        branch: "main",
+        upstream: "origin/main",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 2,
+        error: "",
+    }
+    let broken = RepoStatus {
+        path: "/ws/delta",
+        branch: "",
+        upstream: "",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: "boom",
+    }
+    let repos: Vec<RepoStatus> = [clean, dirty, behind, broken]
+    let gone_br: Vec<BranchInfo> = [
+        BranchInfo {
+            name: "old",
+            is_current: false,
+            upstream: "origin/old",
+            ahead: 0,
+            behind: 0,
+            gone: true,
+            last_commit: "2 weeks ago",
+        },
+    ]
+    let empty_br: Vec<BranchInfo> = []
+    let branches: Vec<Vec<BranchInfo>> = [gone_br, empty_br.clone(), empty_br.clone(), empty_br]
+
+    let sorted = visible_repo_indices(repos.view_of(), branches.view_of(), .All, "", true)
+    assert sorted.len() == 4
+    assert sorted[0] == 3
+    assert sorted[1] == 1
+    assert sorted[2] == 2
+    assert sorted[3] == 0
+
+    let only_gone = visible_repo_indices(repos.view_of(), branches.view_of(), .Gone, "", false)
+    assert only_gone.len() == 1
+    assert only_gone[0] == 0
+
+    let searched = visible_repo_indices(repos.view_of(), branches.view_of(), .All, "search", false)
+    assert searched.len() == 1
+    assert searched[0] == 1
+
+    assert StatusFilter.All.next() == .Attention
+    assert StatusFilter.Error.next() == .All
+}
+
+test "cli status filters, priority sorting, and prune dry-run/delete work" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic, FakeGitTriage } {
+        std.sys.Fs.make_dir_all("/ws/clean/.git")?
+        std.sys.Fs.make_dir_all("/ws/dirty/.git")?
+        std.sys.Fs.make_dir_all("/ws/behind/.git")?
+        std.sys.Fs.make_dir_all("/ws/broken/.git")?
+
+        let status_args: Vec<str> = ["status", "/ws", "--dirty", "--behind", "--sort"]
+        assert run_cli(status_args.view_of()) == 0
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("/ws/dirty")
+        assert out.contains("/ws/behind")
+        assert !out.contains("/ws/clean")
+        assert !out.contains("/ws/broken")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let gone_args: Vec<str> = ["status", "/ws", "--gone"]
+        assert run_cli(gone_args.view_of()) == 0
+        let gone_out = std.sys.Stdio.Capture.stdout_text()?
+        assert gone_out.contains("/ws/clean")
+        assert gone_out.contains("[gone:1]")
+        assert !gone_out.contains("/ws/dirty")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let dry_args: Vec<str> = ["prune", "/ws", "--dry-run"]
+        assert run_cli(dry_args.view_of()) == 0
+        let dry_out = std.sys.Stdio.Capture.stdout_text()?
+        assert dry_out.contains("[DRY-RUN]")
+        assert dry_out.contains("would delete old/merged (-d)")
+
+        std.sys.Stdio.Capture.clear_stdout()
+        let prune_args: Vec<str> = ["prune", "/ws"]
+        assert run_cli(prune_args.view_of()) == 0
+        let prune_out = std.sys.Stdio.Capture.stdout_text()?
+        assert prune_out.contains("[prune]  [OK]  Deleted branch old/merged.")
+    }
+}
+
+test "tui supports search (/), filter (v), sort (s), and confirmed branch delete (d/y/n)" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitTriage } {
+        std.sys.Fs.make_dir_all("/ws/clean/.git")?
+        std.sys.Fs.make_dir_all("/ws/dirty/.git")?
+        std.sys.Fs.make_dir_all("/ws/behind/.git")?
+
+        let state = TuiState.load("/ws")?
+        // Toggle sort to priority (`s` = 115): dirty should come first.
+        assert handle_tui_key(mut state, 115) == .Redraw
+        assert state.sort_priority
+        let vis = current_visible_repos(state)
+        assert state.repos[vis[0]].path == "/ws/dirty"
+
+        // Cycle filter (`v` = 118): All -> Attention -> Dirty.
+        assert handle_tui_key(mut state, 118) == .Redraw
+        assert state.filter == .Attention
+        assert handle_tui_key(mut state, 118) == .Redraw
+        assert state.filter == .Dirty
+        assert current_visible_repos(state).len() == 1
+
+        // Reset filter to All, then search with `/` (`47`).
+        state.filter = .All
+        assert handle_tui_key(mut state, 47) == .Redraw
+        assert state.search_active
+        assert handle_tui_key(mut state, 99) == .Redraw
+        assert handle_tui_key(mut state, 108) == .Redraw
+        assert state.search_query == "cl"
+        let svis = current_visible_repos(state)
+        assert svis.len() == 1
+        assert state.repos[svis[0]].path == "/ws/clean"
+
+        // Confirm search keeping filter (`Enter`).
+        assert handle_tui_key(mut state, terminal.KEY_ENTER) == .Redraw
+        assert !state.search_active
+
+        // Switch to Branches panel (`Tab`), try deleting current branch -> refused.
+        assert handle_tui_key(mut state, terminal.KEY_TAB) == .Redraw
+        assert handle_tui_key(mut state, 100) == .Redraw
+        assert state.confirm_delete.is_none()
+        assert state.last_message.contains("Cannot delete the currently checked-out branch")
+
+        // Select `old/merged`, press `d` -> confirm prompt; press `n` -> cancelled.
+        assert handle_tui_key(mut state, terminal.KEY_DOWN) == .Redraw
+        assert handle_tui_key(mut state, 100) == .Redraw
+        assert state.confirm_delete.is_some()
+        assert handle_tui_key(mut state, 110) == .Redraw
+        assert state.confirm_delete.is_none()
+        assert state.last_message == "Delete cancelled"
+
+        // Press `d` then `y` -> executes DeleteBranch job.
+        assert handle_tui_key(mut state, 100) == .Redraw
+        assert state.confirm_delete.is_some()
+        assert handle_tui_key(mut state, 121) == .Redraw
+        assert state.confirm_delete.is_none()
+        assert state.last_message.contains("delete -d [ok]")
+    }
+}

@@ -7,6 +7,15 @@ pub enum TuiPanel {
     Branches,
 }
 
+/// Pending branch deletion awaiting explicit user confirmation.
+@derive(Eq, Show)
+pub struct ConfirmDelete {
+    idx: u64,
+    path: str,
+    branch: str,
+    force: bool,
+}
+
 /// Background Git job executed asynchronously off the TUI event thread.
 @derive(Eq, Show)
 pub enum TuiJob {
@@ -14,6 +23,7 @@ pub enum TuiJob {
     OneAction { idx: u64, path: str, action: BatchAction },
     BatchAll { paths: Vec<str>, action: BatchAction },
     Checkout { idx: u64, path: str, branch: str },
+    DeleteBranch { idx: u64, path: str, branch: str, force: bool },
 }
 
 /// Interactive and background messages processed by the TUI update loop.
@@ -37,24 +47,13 @@ pub struct TuiState {
     selected_branch: u64,
     panel: TuiPanel,
     theme: ThemeName,
+    filter: StatusFilter,
+    sort_priority: bool,
+    search_query: str,
+    search_active: bool,
+    confirm_delete: Option<ConfirmDelete>,
     busy: bool,
     last_message: str,
-}
-
-priv fn load_all_branches(paths: [str]) -> Vec<Vec<BranchInfo>> needs { GitCmd, std.tasks.Tasks } {
-    let all: Vec<Vec<BranchInfo>> = Vec.with_capacity(paths.len())
-    scope(max_concurrency = 8) {
-        let tasks = Vec.new_linear<std.tasks.Task<Vec<BranchInfo>, std.tasks.NoError>>()
-        for i in 0u64..paths.len() {
-            let task = fork { list_branches(paths[i]) }
-            tasks.push_linear(move task)
-        }
-        tasks.drain_with { move task =>
-            let list = std.tasks.Task.join_ok(move task)
-            all.push(move list)
-        }
-    }
-    all
 }
 
 /// Scan `root` and load status + local branches for every repository in parallel.
@@ -75,8 +74,45 @@ pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.task
         selected_branch: 0,
         panel: .Repos,
         theme: .Default,
+        filter: .All,
+        sort_priority: false,
+        search_query: "",
+        search_active: false,
+        confirm_delete: .None,
         busy: false,
         last_message: msg,
+    }
+}
+
+priv fn current_visible_repos(s: TuiState) -> Vec<u64> {
+    visible_repo_indices(
+        s.repos.view_of(),
+        s.branches.view_of(),
+        s.filter,
+        s.search_query,
+        s.sort_priority,
+    )
+}
+
+priv fn find_pos(indices: [u64], target: u64) -> Option<u64> {
+    for i in 0u64..indices.len() {
+        if indices[i] == target {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn ensure_selected_visible(mut s: TuiState) {
+    let vis = current_visible_repos(s)
+    if vis.len() == 0 {
+        s.selected_repo = 0
+        s.selected_branch = 0
+        return
+    }
+    if find_pos(vis.view_of(), s.selected_repo).is_none() {
+        s.selected_repo = vis[0]
+        s.selected_branch = 0
     }
 }
 
@@ -113,14 +149,16 @@ pub fn TuiState.toggle_panel(mut s: TuiState) {
 pub fn TuiState.move_selection(mut s: TuiState, delta: i64) {
     match s.panel {
         .Repos => {
-            if s.repos.len() == 0 {
+            let vis = current_visible_repos(s)
+            if vis.len() == 0 {
                 return
             }
-            let max_idx = (s.repos.len() - 1).to_i64()
-            let cur = s.selected_repo.to_i64()
-            let next = std.num.clamp(cur + delta, 0, max_idx).to_u64()
-            if next != s.selected_repo {
-                s.selected_repo = next
+            let cur_pos = find_pos(vis.view_of(), s.selected_repo) ?? 0
+            let max_pos = (vis.len() - 1).to_i64()
+            let next_pos = std.num.clamp(cur_pos.to_i64() + delta, 0, max_pos).to_u64()
+            let next_idx = vis[next_pos]
+            if next_idx != s.selected_repo {
+                s.selected_repo = next_idx
                 s.selected_branch = 0
             }
         },
@@ -200,6 +238,19 @@ pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, s
                 message: "checkout [$tag]: ${res.message}",
             }
         },
+        .DeleteBranch { idx, path, branch, force } => {
+            let res = delete_branch(path, branch, force)
+            let st = inspect_repo(path.clone())
+            let br = list_branches(path)
+            let tag = if res.ok { "ok" } else { "err" }
+            let verb = if force { "delete -D" } else { "delete -d" }
+            .JobFinishedOne {
+                idx,
+                status: move st,
+                branches: move br,
+                message: "$verb [$tag]: ${res.message}",
+            }
+        },
     }
 }
 
@@ -231,6 +282,7 @@ pub fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             s.branches = move branches
             s.busy = false
             clamp_selection_after_reload(mut s, keep_repo, keep_branch)
+            ensure_selected_visible(mut s)
             s.last_message = move message
             .Redraw
         },
@@ -250,6 +302,7 @@ pub fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
                     }
                 }
             }
+            ensure_selected_visible(mut s)
             s.last_message = move message
             .Redraw
         },
@@ -313,7 +366,118 @@ priv fn build_job_for_key(mut s: TuiState, code: u32) -> Option<(TuiJob, str)> {
     }
 }
 
+priv fn pop_last_byte(s: str) -> str {
+    if s.len() == 0 {
+        return ""
+    }
+    let b = std.bytes.Bytes.new()
+    for i in 0u64..(s.len() - 1) {
+        b.push_byte(s.byte(i))
+    }
+    (try b.to_str()).ok() ?? ""
+}
+
+priv fn push_ascii_char(s: str, code: u32) -> str {
+    if code < 32 || code > 126 {
+        return s.clone()
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(code.to_u8())
+    (try b.to_str()).ok() ?? s.clone()
+}
+
+priv fn handle_search_key(mut s: TuiState, code: u32) -> tui.Action {
+    if code == terminal.KEY_ESCAPE {
+        s.search_active = false
+        s.search_query = ""
+        ensure_selected_visible(mut s)
+        s.last_message = "Search cleared"
+        return .Redraw
+    }
+    if code == terminal.KEY_ENTER {
+        s.search_active = false
+        s.last_message = if s.search_query.is_empty() {
+            "Search cleared"
+        } else {
+            "Filtered by '/${s.search_query}' (Esc or / to edit)"
+        }
+        return .Redraw
+    }
+    if code == terminal.KEY_BACKSPACE || code == 127 {
+        s.search_query = pop_last_byte(s.search_query)
+        ensure_selected_visible(mut s)
+        return .Redraw
+    }
+    if code >= 32 && code <= 126 {
+        s.search_query = push_ascii_char(s.search_query, code)
+        ensure_selected_visible(mut s)
+        return .Redraw
+    }
+    .None
+}
+
+priv fn prompt_delete_branch(mut s: TuiState, force: bool) -> tui.Action {
+    if s.panel != .Branches {
+        return .None
+    }
+    if s.selected_repo >= s.repos.len() || s.selected_repo >= s.branches.len() {
+        return .None
+    }
+    let br_count = s.branches[s.selected_repo].len()
+    if s.selected_branch >= br_count {
+        return .None
+    }
+    let br = s.branches[s.selected_repo][s.selected_branch]
+    if br.is_current {
+        s.last_message = "Cannot delete the currently checked-out branch '${br.name}'"
+        return .Redraw
+    }
+    let path = s.repos[s.selected_repo].path.clone()
+    let branch = br.name.clone()
+    s.confirm_delete = .Some(ConfirmDelete {
+        idx: s.selected_repo,
+        path,
+        branch: branch.clone(),
+        force,
+    })
+    s.last_message = if force {
+        "Confirm FORCE delete (-D) '$branch'? [y/Enter = yes, n/Esc = cancel]"
+    } else {
+        "Confirm safe delete (-d) '$branch'? [y/Enter = yes, n/Esc = cancel]"
+    }
+    .Redraw
+}
+
+priv fn handle_confirm_key(mut s: TuiState, code: u32) -> (Option<tui.Action>, Option<(TuiJob, str)>) {
+    let .Some(pending) = s.confirm_delete else {
+        return (.None, .None)
+    }
+    let idx = pending.idx
+    let path = pending.path.clone()
+    let branch = pending.branch.clone()
+    let force = pending.force
+    s.confirm_delete = .None
+    if code == 121 || code == 89 || code == terminal.KEY_ENTER {
+        let flag = if force { "-D" } else { "-d" }
+        let msg = "⏳ Deleting $branch ($flag)..."
+        let job = TuiJob.DeleteBranch {
+            idx,
+            path,
+            branch,
+            force,
+        }
+        (.None, .Some((job, msg)))
+    } else {
+        s.last_message = "Delete cancelled"
+        (.Some(.Redraw), .None)
+    }
+}
+
 priv fn handle_pure_tui_key(mut s: TuiState, code: u32) -> Option<tui.Action> {
+    if s.search_active {
+        return .Some(handle_search_key(mut s, code))
+    }
     if code == 113 || code == terminal.KEY_ESCAPE {
         .Some(.Quit)
     } else if code == terminal.KEY_TAB {
@@ -329,6 +493,26 @@ priv fn handle_pure_tui_key(mut s: TuiState, code: u32) -> Option<tui.Action> {
         s.theme = s.theme.next()
         s.last_message = "Theme: ${s.theme.label()}"
         .Some(.Redraw)
+    } else if code == 47 {
+        s.panel = .Repos
+        s.search_active = true
+        s.last_message = "Search repos (type query, Enter keep, Esc clear)"
+        .Some(.Redraw)
+    } else if code == 118 {
+        s.filter = s.filter.next()
+        ensure_selected_visible(mut s)
+        s.last_message = "Filter: ${s.filter.label()}"
+        .Some(.Redraw)
+    } else if code == 115 {
+        s.sort_priority = !s.sort_priority
+        ensure_selected_visible(mut s)
+        let mode = if s.sort_priority { "priority" } else { "alpha" }
+        s.last_message = "Sort: $mode"
+        .Some(.Redraw)
+    } else if code == 100 && s.panel == .Branches {
+        .Some(prompt_delete_branch(mut s, false))
+    } else if code == 68 && s.panel == .Branches {
+        .Some(prompt_delete_branch(mut s, true))
     } else {
         .None
     }
@@ -341,6 +525,27 @@ pub fn dispatch_tui_key_async(
     code: u32,
     work_ch: std.sync.Channel<TuiJob>,
 ) -> tui.Action {
+    if s.confirm_delete.is_some() {
+        let (pure_act, maybe_job) = handle_confirm_key(mut s, code)
+        if pure_act is .Some(act) {
+            return act
+        }
+        let .Some((job, status_msg)) = maybe_job else {
+            return .None
+        }
+        if s.busy {
+            s.last_message = "⏳ Operation already in progress — please wait"
+            return .Redraw
+        }
+        let sent = work_ch.try_send(move job)
+        if sent.is_ok() {
+            s.busy = true
+            s.last_message = status_msg
+        } else {
+            s.last_message = "Worker channel unavailable"
+        }
+        return .Redraw
+    }
     if handle_pure_tui_key(mut s, code) is .Some(act) {
         return act
     }
@@ -366,6 +571,17 @@ pub fn dispatch_tui_key_async(
 
 /// Synchronous key handler convenience wrapper for unit tests without a worker channel.
 priv fn handle_tui_key(mut s: TuiState, code: u32) -> tui.Action needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    if s.confirm_delete.is_some() {
+        let (pure_act, maybe_job) = handle_confirm_key(mut s, code)
+        if pure_act is .Some(act) {
+            return act
+        }
+        let .Some((job, _)) = maybe_job else {
+            return .None
+        }
+        let msg = execute_tui_job(move job)
+        return apply_tui_msg(mut s, move msg)
+    }
     if handle_pure_tui_key(mut s, code) is .Some(act) {
         return act
     }
@@ -418,6 +634,14 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     let selected_bg = pal.selected_bg
 
     let (clean_n, dirty_n, err_n) = status_counts(s.repos.view_of())
+    let gone_repos_n: u64 = 0
+    for idx in 0u64..s.branches.len() {
+        if has_gone_branch(s.branches[idx].view_of()) {
+            gone_repos_n += 1
+        }
+    }
+    let vis = current_visible_repos(s)
+    let cur_vis_pos = find_pos(vis.view_of(), s.selected_repo) ?? 0
 
     let repos_border = if s.panel == .Repos { accent } else { quiet_ink }
     let branches_border = if s.panel == .Branches { accent } else { quiet_ink }
@@ -448,6 +672,9 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             v.text("${s.repos.len()} repos", tui.TextOptions { bold: true })
             v.text("$clean_n clean", tui.TextOptions { foreground: ok_ink })
             v.text("$dirty_n dirty", tui.TextOptions { foreground: warn_ink })
+            if gone_repos_n > 0 {
+                v.text("$gone_repos_n gone", tui.TextOptions { foreground: danger_ink })
+            }
             if err_n > 0 {
                 v.text("$err_n err", tui.TextOptions { foreground: danger_ink })
             }
@@ -456,7 +683,7 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
         // Main split workspace: Repositories | (Branches / Details).
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
             let view_h = v.height().to_u64()
-            let repo_rows = if view_h > 8 { view_h - 8 } else { 1 }
+            let repo_rows = if view_h > 9 { view_h - 9 } else { 1 }
             let branch_rows = if view_h > 16 { view_h - 16 } else { 1 }
 
             // Left panel: Repositories.
@@ -468,13 +695,29 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                 padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
             }
             v.col(repos_panel) { mut v =>
-                v.text("Repositories (${s.repos.len()})", tui.TextOptions { foreground: repos_border, bold: true })
+                let sort_tag = if s.sort_priority { "priority" } else { "alpha" }
+                let repo_title = if s.filter == .All && s.search_query.is_empty() && !s.sort_priority {
+                    "Repositories (${s.repos.len()})"
+                } else {
+                    "Repositories (${vis.len()}/${s.repos.len()}) [${s.filter.label()}|$sort_tag]"
+                }
+                v.text(repo_title, tui.TextOptions { foreground: repos_border, bold: true })
+                if s.search_active || !s.search_query.is_empty() {
+                    let cursor = if s.search_active { "_" } else { "" }
+                    v.text_untrusted(
+                        "/${s.search_query}$cursor",
+                        tui.TextOptions { width: .Fill, foreground: accent, bold: s.search_active },
+                    )
+                }
                 v.scroll("repos_scroll", tui.Box { width: .Fill, height: .Fill }.to_scroll()) { mut v =>
                     if s.repos.len() == 0 {
                         v.text("No Git repositories found.", tui.TextOptions { foreground: quiet_ink })
+                    } else if vis.len() == 0 {
+                        v.text("No matching repositories.", tui.TextOptions { foreground: quiet_ink })
                     } else {
-                        let (r_start, r_end) = list_window(s.repos.len(), s.selected_repo, repo_rows)
-                        for i in r_start..r_end {
+                        let (r_start, r_end) = list_window(vis.len(), cur_vis_pos, repo_rows)
+                        for pos in r_start..r_end {
+                            let i = vis[pos]
                             let st = s.repos[i]
                             let is_sel = i == s.selected_repo
                             let ptr = if is_sel { "▸" } else { " " }
@@ -499,8 +742,14 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                             } else {
                                 ""
                             }
+                            let gone_n = if i < s.branches.len() {
+                                count_gone_branches(s.branches[i].view_of())
+                            } else {
+                                0
+                            }
+                            let gone_tag = if gone_n > 0 { " [gone:$gone_n]" } else { "" }
                             v.text_untrusted(
-                                "$ptr $icon ${st.path} [$br]$ab",
+                                "$ptr $icon ${st.path} [$br]$ab$gone_tag",
                                 tui.TextOptions {
                                     width: .Fill,
                                     foreground: row_fg,
@@ -591,7 +840,8 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                         }
                     }
                     v.divider(tui.DividerOptions {})
-                    v.text_untrusted(s.last_message, tui.TextOptions { width: .Fill, foreground: accent })
+                    let msg_fg = if s.confirm_delete.is_some() { danger_ink } else { accent }
+                    v.text_untrusted(s.last_message, tui.TextOptions { width: .Fill, foreground: msg_fg, bold: s.confirm_delete.is_some() })
                 }
             }
         }
@@ -604,11 +854,28 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             padding: tui.Insets { top: 0, right: 1, bottom: 0, left: 1 },
             gap: 2,
         }
-        let panel_name = if s.panel == .Repos { "REPOS" } else { "BRANCHES" }
+        let panel_name = if s.search_active {
+            "SEARCH"
+        } else if s.confirm_delete.is_some() {
+            "CONFIRM"
+        } else if s.panel == .Repos {
+            "REPOS"
+        } else {
+            "BRANCHES"
+        }
+        let hints = if s.search_active {
+            "type to filter • Backspace erase • Enter keep • Esc clear"
+        } else if s.confirm_delete.is_some() {
+            "y/Enter confirm delete • n/Esc cancel"
+        } else if s.panel == .Branches {
+            "Tab panel • j/k move • Enter checkout • d/D del • f/F fetch • p/P pull • t theme • r refresh • q quit"
+        } else {
+            "Tab panel • j/k move • / search • v filter • s sort • f/F fetch • p/P pull • t theme • r refresh • q quit"
+        }
         v.row(statusbar) { mut v =>
             v.text(" $panel_name ", tui.TextOptions { foreground: accent, bold: true })
             v.text("[${s.theme.label()}]", tui.TextOptions { foreground: warn_ink })
-            v.text("Tab panel • j/k ↑/↓ move • Enter checkout • f/F fetch • p/P pull • t theme • r refresh • q quit", tui.TextOptions { foreground: title_ink })
+            v.text(hints, tui.TextOptions { foreground: title_ink })
         }
     }
 }
