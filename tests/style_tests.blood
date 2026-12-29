@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 test "style helpers toggle ANSI codes cleanly" {
     assert style_bold("hi", false) == "hi"

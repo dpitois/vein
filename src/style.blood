@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 priv fn ansi_wrap(code: str, text: str, color: bool) -> str {
     if !color {

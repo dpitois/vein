@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 test "scan_repos finds nested repositories and ignores plain dirs" {
     provide { std.sys.MemFs } {

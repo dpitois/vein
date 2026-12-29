@@ -68,8 +68,8 @@ jobs:
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gitmng-${{ matrix.host }}
-          path: gitmng
+          name: vein-${{ matrix.host }}
+          path: vein
 
   windows:
     name: Build & test (windows-latest, experimental)
@@ -110,5 +110,5 @@ jobs:
       - name: Upload binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gitmng-windows-x86_64
-          path: gitmng.exe
+          name: vein-windows-x86_64
+          path: vein.exe

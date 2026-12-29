@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 priv fn assert_git_ok(cwd: str, args: Vec<str>) needs { GitCmd } fails { std.sys.IoError } {
     let out = GitCmd.run(cwd, args)?
@@ -12,7 +12,7 @@ priv fn init_local_repo(path: str, initial_branch: str) needs { std.sys.Fs, GitC
 }
 
 priv fn configure_git_repo(path: str) needs { GitCmd } fails { std.sys.IoError } {
-    assert_git_ok(path, ["config", "user.name", "gitmng test"])?
+    assert_git_ok(path, ["config", "user.name", "vein test"])?
     assert_git_ok(path, ["config", "user.email", "test@example.com"])?
     assert_git_ok(path, ["config", "commit.gpgsign", "false"])?
 }
@@ -20,7 +20,7 @@ priv fn configure_git_repo(path: str) needs { GitCmd } fails { std.sys.IoError }
 @tag("slow")
 test "integration: scan and status on real clean, dirty, and detached repos" {
     provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
-        let tmp = std.r#test.TempDir.with_prefix("gitmng-status-")?
+        let tmp = std.r#test.TempDir.with_prefix("vein-status-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
 
         let ws = tmp.join("ws")?
@@ -87,7 +87,7 @@ test "integration: scan and status on real clean, dirty, and detached repos" {
 @tag("slow")
 test "integration: real fetch, pull, and ahead/behind with local bare remote" {
     provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
-        let tmp = std.r#test.TempDir.with_prefix("gitmng-sync-")?
+        let tmp = std.r#test.TempDir.with_prefix("vein-sync-")?
         defer std.r#test.TempDir.close_quiet(move tmp)
 
         let remote = tmp.join("origin.git")?
@@ -155,7 +155,7 @@ test "integration: real fetch, pull, and ahead/behind with local bare remote" {
 test "integration: run_cli scan and status against real repositories" {
     provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
         provide { std.sys.Stdio.Capture } {
-            let tmp = std.r#test.TempDir.with_prefix("gitmng-cli-")?
+            let tmp = std.r#test.TempDir.with_prefix("vein-cli-")?
             defer std.r#test.TempDir.close_quiet(move tmp)
 
             let ws = tmp.join("ws")?

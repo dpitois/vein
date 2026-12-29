@@ -1,6 +1,6 @@
-namespace gitmng
+namespace vein
 
-/// Built-in color themes for the `gitmng` TUI.
+/// Built-in color themes for the `vein` TUI.
 @derive(Copy, Eq, Show)
 pub enum ThemeName {
     Default,

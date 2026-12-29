@@ -66,14 +66,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          out="gitmng-${GITHUB_REF_NAME}-${{ matrix.host }}.tar.gz"
-          tar -czf "$out" gitmng README.md
+          out="vein-${GITHUB_REF_NAME}-${{ matrix.host }}.tar.gz"
+          tar -czf "$out" vein README.md
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.host }}
-          path: gitmng-${{ github.ref_name }}-${{ matrix.host }}.tar.gz
+          path: vein-${{ github.ref_name }}-${{ matrix.host }}.tar.gz
 
   build-windows:
     name: Build archive (windows-latest, experimental)
@@ -105,14 +105,14 @@ jobs:
       - name: Package archive
         shell: pwsh
         run: |
-          $out = "gitmng-$env:GITHUB_REF_NAME-windows-x86_64.zip"
-          Compress-Archive -Path gitmng.exe, README.md -DestinationPath $out
+          $out = "vein-$env:GITHUB_REF_NAME-windows-x86_64.zip"
+          Compress-Archive -Path vein.exe, README.md -DestinationPath $out
 
       - name: Upload archive artifact
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
-          path: gitmng-${{ github.ref_name }}-windows-x86_64.zip
+          path: vein-${{ github.ref_name }}-windows-x86_64.zip
 
   publish:
     name: Publish GitHub Release
@@ -137,7 +137,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum gitmng-* > SHA256SUMS.txt
+          sha256sum vein-* > SHA256SUMS.txt
 
       - name: Generate conventional changelog
         shell: bash

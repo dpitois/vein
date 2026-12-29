@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Local Git branch summary for a repository.
 @derive(Eq, Show)

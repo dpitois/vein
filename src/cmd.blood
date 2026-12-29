@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Abstraction for executing Git commands in a repository directory.
 ///

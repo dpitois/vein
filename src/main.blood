@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Error raised when command-line arguments are invalid.
 @derive(Eq, Show)
@@ -19,31 +19,31 @@ pub enum CliCommand {
 
 /// Return CLI usage text.
 pub fn usage_text() -> str {
-    "gitmng - manage Git repositories in a workspace\n\nUsage:\n  gitmng scan [root]                  List Git repositories under root (default: .)\n  gitmng status [root]                Show branch, changes, and ahead/behind counts\n  gitmng fetch [root]                 Run git fetch --all --prune in parallel\n  gitmng pull [root]                  Run git pull --ff-only in parallel\n  gitmng ui [root] [--theme NAME]     Open interactive multi-panel TUI (alias: tui)\n  gitmng --help                       Show this help message\n\nThemes:\n  default (dark), nord, monokai, tokyo\n"
+    "vein - manage Git repositories in a workspace\n\nUsage:\n  vein scan [root]                  List Git repositories under root (default: .)\n  vein status [root]                Show branch, changes, and ahead/behind counts\n  vein fetch [root]                 Run git fetch --all --prune in parallel\n  vein pull [root]                  Run git pull --ff-only in parallel\n  vein ui [root] [--theme NAME]     Open interactive multi-panel TUI (alias: tui)\n  vein --help                       Show this help message\n\nThemes:\n  default (dark), nord, monokai, tokyo\n"
 }
 
 priv fn usage_text_styled(color: bool) -> str {
     let out = "🌟 "
-    out.push(style_bold("gitmng", color))
+    out.push(style_bold("vein", color))
     out.push(" - manage Git repositories in a workspace\n\n")
     out.push(style_bold("Usage:\n", color))
     out.push("  ")
-    out.push(style_cyan("gitmng scan [root]", color))
+    out.push(style_cyan("vein scan [root]", color))
     out.push("                List Git repositories under root (default: .)\n")
     out.push("  ")
-    out.push(style_cyan("gitmng status [root]", color))
+    out.push(style_cyan("vein status [root]", color))
     out.push("              Show branch, changes, and ahead/behind counts\n")
     out.push("  ")
-    out.push(style_cyan("gitmng fetch [root]", color))
+    out.push(style_cyan("vein fetch [root]", color))
     out.push("               Run git fetch --all --prune in parallel\n")
     out.push("  ")
-    out.push(style_cyan("gitmng pull [root]", color))
+    out.push(style_cyan("vein pull [root]", color))
     out.push("                Run git pull --ff-only in parallel\n")
     out.push("  ")
-    out.push(style_cyan("gitmng ui [root] [--theme NAME]", color))
+    out.push(style_cyan("vein ui [root] [--theme NAME]", color))
     out.push("   Open interactive multi-panel TUI (alias: tui)\n")
     out.push("  ")
-    out.push(style_cyan("gitmng --help", color))
+    out.push(style_cyan("vein --help", color))
     out.push("                     Show this help message\n\n")
     out.push(style_bold("Themes:\n", color))
     out.push("  default (dark), nord, monokai, tokyo\n")
@@ -133,7 +133,7 @@ priv fn write_line_out(line: str) needs { std.sys.Stdio } {
         std.sys.Stdio.write_out(out)?
     } catch {
         e => {
-            std.sys.Stdio.eprintln("gitmng: stdout error (${e.path})")
+            std.sys.Stdio.eprintln("vein: stdout error (${e.path})")
         }
     }
 }
@@ -143,7 +143,7 @@ priv fn scan_or_report(root: str) -> Option<Vec<str>> needs { std.sys.Fs, std.sy
         Option.Some(scan_repos(root)?)
     } catch {
         e => {
-            std.sys.Stdio.eprintln("gitmng: failed to scan '$root' (${e.path})")
+            std.sys.Stdio.eprintln("vein: failed to scan '$root' (${e.path})")
             .None
         }
     }
@@ -160,7 +160,7 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
         parse_args(args)?
     } catch {
         CliError { message } => {
-            std.sys.Stdio.eprintln("gitmng: $message")
+            std.sys.Stdio.eprintln("vein: $message")
             std.sys.Stdio.eprintln(usage_text())
             return 2
         }
@@ -174,7 +174,7 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
                 0
             } catch {
                 e => {
-                    std.sys.Stdio.eprintln("gitmng: stdout error (${e.path})")
+                    std.sys.Stdio.eprintln("vein: stdout error (${e.path})")
                     1
                 }
             }
@@ -238,7 +238,7 @@ pub fn run_cli_styled(args: [str], color: bool) -> u8 needs { std.sys.Fs, std.sy
         .Fetch { root } => run_batch_cli(root, .Fetch, color),
         .Pull { root } => run_batch_cli(root, .Pull, color),
         .Ui { .. } => {
-            std.sys.Stdio.eprintln("gitmng: ui must be launched from main()")
+            std.sys.Stdio.eprintln("vein: ui must be launched from main()")
             1
         },
     }
@@ -285,12 +285,12 @@ pub fn main() -> u8 {
                 parse_ui_args(args.view_of())?
             } catch {
                 CliError { message } => {
-                    std.sys.Stdio.eprintln("gitmng: $message")
+                    std.sys.Stdio.eprintln("vein: $message")
                     return 2
                 }
             }
             if !warning.is_empty() {
-                std.sys.Stdio.eprintln("gitmng: $warning")
+                std.sys.Stdio.eprintln("vein: $warning")
             }
             return run_tui(root, theme, warning)
         }

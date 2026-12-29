@@ -1,28 +1,40 @@
-# gitmng
+# vein
 
-A small CLI tool written in [Blood](https://github.com/anomalyco/blood) (`v0.0.26`) to scan, inspect, and update multiple Git repositories in a workspace.
+*Track every branch across your workspace.*
+
+A fast, colorful CLI & multi-panel TUI written in [Blood](https://github.com/anomalyco/blood) (`v0.0.26`) to scan, inspect, and update multiple Git repositories and their local branches.
 
 Built as a hands-on evaluation of Blood's core features:
 - **Typed effects** (`needs` / `fails` / `provide`) separating filesystem (`std.sys.Fs`) and process execution (`GitCmd` over `std.sys.Process`) for deterministic tests.
 - **Ownership without GC** (borrows by default, explicit `mut` / `move`, linear `Task` handles).
-- **Structured concurrency** (`scope`, `fork`, `Task.join_ok`) for parallel `status`, `fetch`, and `pull`.
-- **Deterministic & property-based testing** (`std.sys.MemFs`, `std.sys.Stdio.Capture`, `std.tasks.Tasks.Deterministic`, and `std.Tape`).
+- **Structured concurrency** (`scope`, `fork`, `Task.join_ok`) for parallel `status`, `fetch`, `pull`, and branch loading.
+- **First-party zero-C TUI** (`pkg/tui` + `pkg/terminal` + `ui.tokens`) with built-in color themes (`default`, `nord`, `monokai`, `tokyo`).
+- **Deterministic, property-based & integration testing** (`std.sys.MemFs`, `std.sys.Stdio.Capture`, `std.tasks.Tasks.Deterministic`, `std.Tape`, `tui.TestApp`, and `std.r#test.TempDir`).
 
 ## Project layout
 
 ```text
-package.blood            Package manifest (entry: gitmng.main)
+package.blood              Package manifest (entry: vein.main)
 src/
-  main.blood             CLI argument parsing, output formatting, and root capability wiring
-  cmd.blood              GitCmd service abstraction and SystemGitCmd layer over std.sys.Process
-  scanner.blood          Iterative recursive Git repository scanner over std.sys.Fs
-  status.blood           git status --porcelain=v2 --branch parser and reporter
-  batch.blood            Parallel fetch/pull/status runner using structured concurrency
+  main.blood               CLI argument parsing, output formatting, and root capability wiring
+  cmd.blood                GitCmd service abstraction and SystemGitCmd layer over std.sys.Process
+  scanner.blood            Iterative recursive Git repository scanner over std.sys.Fs
+  status.blood             git status --porcelain=v2 --branch parser and reporter
+  branches.blood           Local branch inspection (git for-each-ref) and checkout helpers
+  batch.blood              Parallel fetch/pull/status runner using structured concurrency
+  style.blood              ANSI color/bold helpers with NO_COLOR support
+  themes.blood             Built-in TUI palettes (default, nord, monokai, tokyo)
+  tui.blood                Interactive multi-panel TUI (Repositories, Local Branches, Details)
 tests/
-  main_tests.blood       Deterministic end-to-end CLI tests (MemFs + Stdio.Capture + fake GitCmd)
-  scanner_tests.blood    Scanner tests over MemFs
-  status_tests.blood     Status parser tests, fake GitCmd tests, and std.Tape property test
-  batch_tests.blood      Batch execution tests with Tasks.Deterministic and fake GitCmd
+  main_tests.blood         Deterministic end-to-end CLI tests (MemFs + Stdio.Capture + fake GitCmd)
+  scanner_tests.blood      Scanner tests over MemFs
+  status_tests.blood       Status parser tests, fake GitCmd tests, and std.Tape property test
+  branches_tests.blood     Branch parsing, checkout, and tracking badge tests
+  batch_tests.blood        Batch execution tests with Tasks.Deterministic and fake GitCmd
+  style_tests.blood        ANSI styling and emoji formatting tests
+  themes_tests.blood       Theme parsing, cycling, fallback warning, and TUI theme rendering tests
+  tui_tests.blood          Multi-panel rendering and keyboard navigation tests via tui.TestApp
+  integration_tests.blood  Real Git integration tests using TempDir and local bare remotes
 ```
 
 ## Usage
@@ -36,17 +48,35 @@ blood build
 Run commands (defaults to `.` when `root` is omitted):
 
 ```text
-gitmng - manage Git repositories in a workspace
+vein - manage Git repositories in a workspace
 
 Usage:
-  gitmng scan [root]     List Git repositories under root (default: .)
-  gitmng status [root]   Show branch, changes, and ahead/behind counts
-  gitmng fetch [root]    Run git fetch --all --prune in parallel
-  gitmng pull [root]     Run git pull --ff-only in parallel
-  gitmng --help          Show this help message
+  vein scan [root]                  List Git repositories under root (default: .)
+  vein status [root]                Show branch, changes, and ahead/behind counts
+  vein fetch [root]                 Run git fetch --all --prune in parallel
+  vein pull [root]                  Run git pull --ff-only in parallel
+  vein ui [root] [--theme NAME]     Open interactive multi-panel TUI (alias: tui)
+  vein --help                       Show this help message
+
+Themes:
+  default (dark), nord, monokai, tokyo
 ```
 
-Exit codes:
+### TUI keybindings
+
+- `Tab`: switch focus between **Repositories** and **Local Branches**
+- `j` / `k` or `↑` / `↓` (supports key repeat): move selection
+- `Enter`: checkout selected branch
+- `f` / `F`: fetch selected repository / all repositories in parallel
+- `p` / `P`: pull selected repository / all repositories in parallel
+- `t`: cycle color themes live (`default` → `nord` → `monokai` → `tokyo`)
+- `r`: refresh repositories, statuses, and branches
+- `q` / `Esc`: quit
+
+> Passing an invalid `--theme` falls back cleanly to `default` and displays a warning in the Details panel.
+
+## Exit codes
+
 - `0`: success (or no repositories found)
 - `1`: scan, I/O, or per-repository Git command failure
 - `2`: invalid CLI arguments

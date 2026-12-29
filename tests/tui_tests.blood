@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 priv layer FakeGitTui: GitCmd {
     fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
@@ -50,7 +50,7 @@ test "tui renders repositories, local branches, and details panels" {
         let app = tui.TestApp.new<TuiMsg>(120u16, 32u16)
         let _ = app.draw { mut v => draw_tui(mut state, mut v) }
 
-        assert app.contains("gitmng")
+        assert app.contains("vein")
         assert app.contains("Repositories (2)")
         assert app.contains("Local Branches (2)")
         assert app.contains("/ws/alpha")

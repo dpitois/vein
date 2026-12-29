@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Which panel currently holds keyboard focus in the TUI.
 @derive(Copy, Eq, Show)
@@ -16,7 +16,7 @@ pub enum TuiMsg {
     Quit,
 }
 
-/// Application state for the multi-panel `gitmng` TUI.
+/// Application state for the multi-panel `vein` TUI.
 pub struct TuiState {
     root: str,
     repos: Vec<RepoStatus>,
@@ -285,7 +285,7 @@ priv fn status_counts(repos: [RepoStatus]) -> (u64, u64, u64) {
     (clean, dirty, errs)
 }
 
-/// Draw the multi-panel `gitmng` interface onto `v`.
+/// Draw the multi-panel `vein` interface onto `v`.
 pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     let pal = TuiPalette.for_theme(s.theme, v.theme())
     let accent = pal.accent
@@ -319,7 +319,7 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             gap: 2,
         }
         v.row(header_box) { mut v =>
-            v.text("🌟 gitmng", tui.TextOptions { foreground: title_ink, bold: true })
+            v.text("🌟 vein", tui.TextOptions { foreground: title_ink, bold: true })
             v.text_untrusted(s.root, tui.TextOptions { foreground: quiet_ink })
             v.spacer(.Fill, .Fixed { cells: 1 })
             v.text("${s.repos.len()} repos", tui.TextOptions { bold: true })
@@ -500,7 +500,7 @@ pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
         TuiState.load(root)?
     } catch {
         e => {
-            std.sys.Stdio.eprintln("gitmng: failed to load workspace '$root' (${e.path})")
+            std.sys.Stdio.eprintln("vein: failed to load workspace '$root' (${e.path})")
             return 1
         }
     }
@@ -510,7 +510,7 @@ pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
     }
 
     let caps = terminal.caps_from_env()
-    let cfg = tui.RunConfig { title: "gitmng" }
+    let cfg = tui.RunConfig { title: "vein" }
     let rt = tui.Runtime.new<TuiMsg>(100u16, 30u16, .Dark, caps, cfg)
     let wch = terminal.WakeChannel.open()
     let rx_ch = std.sync.Channel.new<TuiMsg>(0)

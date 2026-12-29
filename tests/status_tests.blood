@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 priv layer FakeGitStatus: GitCmd {
     fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {

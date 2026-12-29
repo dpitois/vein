@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Summary of a single Git repository's working tree and branch state.
 @derive(Eq, Show)

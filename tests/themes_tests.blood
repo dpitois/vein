@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 test "ThemeName.parse supports default, nord, monokai, tokyo, and aliases" {
     assert ThemeName.parse("default")? == .Default

@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Batch Git operation supported across multiple repositories.
 @derive(Copy, Eq, Show)

@@ -1,4 +1,4 @@
-namespace gitmng
+namespace vein
 
 /// Check whether `dir` is a Git repository root (contains a `.git` entry).
 pub fn is_git_repo(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
