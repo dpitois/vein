@@ -7,7 +7,8 @@ A fast, colorful CLI & multi-panel TUI written in [Blood](https://github.com/ano
 Built as a hands-on evaluation of Blood's core features:
 - **Typed effects** (`needs` / `fails` / `provide`) separating filesystem (`std.sys.Fs`) and process execution (`GitCmd` over `std.sys.Process`) for deterministic tests.
 - **Ownership without GC** (borrows by default, explicit `mut` / `move`, linear `Task` handles).
-- **Structured concurrency** (`scope`, `fork`, `Task.join_ok`) for parallel `status`, `fetch`, `pull`, and branch loading.
+- **Structured concurrency** (`scope(max_concurrency = 8)`, `fork`, `Task.join_ok`) for bounded parallel `status`, `fetch`, `pull`, and branch loading, plus a non-blocking background TUI worker channel.
+- **Hardened Git & terminal safety** (`core.fsmonitor=false`, `core.hooksPath=/dev/null`, `GIT_TERMINAL_PROMPT=0`, SSH `BatchMode=yes`, 60s command timeouts, `git switch --end-of-options`, and `terminal.sanitize` output filtering).
 - **First-party zero-C TUI** (`pkg/tui` + `pkg/terminal` + `ui.tokens`) with built-in color themes (`default`, `nord`, `monokai`, `tokyo`).
 - **Deterministic, property-based & integration testing** (`std.sys.MemFs`, `std.sys.Stdio.Capture`, `std.tasks.Tasks.Deterministic`, `std.Tape`, `tui.TestApp`, and `std.r#test.TempDir`).
 
@@ -34,7 +35,8 @@ tests/
   style_tests.blood        ANSI styling and emoji formatting tests
   themes_tests.blood       Theme parsing, cycling, fallback warning, and TUI theme rendering tests
   tui_tests.blood          Multi-panel rendering and keyboard navigation tests via tui.TestApp
-  integration_tests.blood  Real Git integration tests using TempDir and local bare remotes
+  security_tests.blood     Escape-injection, non-interactive env, scanner resilience, and async TUI tests
+  integration_tests.blood  Real Git integration & fsmonitor/hook neutralization tests using TempDir
 ```
 
 ## Usage

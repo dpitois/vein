@@ -1,0 +1,227 @@
+namespace vein
+
+priv fn make_osc52_payload(label: str) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(label)
+    b.push_byte(27u8)
+    b.push_str("]52;c;ZWNobyBwd25lZA==")
+    b.push_byte(7u8)
+    b.push_byte(27u8)
+    b.push_str("[2J")
+    (try b.to_str()).ok() ?? label.clone()
+}
+
+priv fn contains_esc_or_bel(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let ch = s.byte(i)
+        if ch == 27u8 || ch == 7u8 {
+            return true
+        }
+    }
+    false
+}
+
+priv layer DenyForbiddenDir: std.sys.Fs needs { std.sys.Fs } {
+    fn list(path: str) -> Vec<std.sys.DirEntry> fails { std.sys.IoError } {
+        if path == "/ws/forbidden" {
+            fail std.sys.io(std.sys.IoKind.Denied, path)
+        }
+        std.sys.Fs.list(path)?
+    }
+    ..
+}
+
+priv layer FakeGitSecurity: GitCmd {
+    fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
+        let verb = if args.len() > 0 { args[0] } else { "" }
+        if verb == "status" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "# branch.head main\n# branch.ab +0 -0\n",
+                stderr: "",
+            }
+        } else if verb == "for-each-ref" {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "*\tmain\torigin/main\t\n \tfeat/async\t\t\n",
+                stderr: "",
+            }
+        } else {
+            std.sys.Output {
+                status: .Code { code: 0 },
+                stdout: "done $repo_path\n",
+                stderr: "",
+            }
+        }
+    }
+}
+
+test "harden_git_args prepends fsmonitor, hooksPath, and non-interactive credential flags" {
+    let raw: Vec<str> = ["status", "--porcelain=v2"]
+    let hardened = harden_git_args(raw.view_of())
+    assert hardened.len() == 8
+    assert hardened[0] == "-c"
+    assert hardened[1] == "core.fsmonitor=false"
+    assert hardened[2] == "-c"
+    assert hardened[3] == "core.hooksPath=/dev/null"
+    assert hardened[4] == "-c"
+    assert hardened[5] == "credential.interactive=never"
+    assert hardened[6] == "status"
+    assert hardened[7] == "--porcelain=v2"
+}
+
+test "build_git_env forces non-interactive git and ssh batch mode while respecting custom ssh" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("PATH", "/usr/bin")
+        std.sys.Env.Test.set("GIT_TERMINAL_PROMPT", "1")
+        let env1 = build_git_env()
+        assert env1.contains("PATH=/usr/bin")
+        assert env1.contains("GIT_TERMINAL_PROMPT=0")
+        assert env1.contains("GCM_INTERACTIVE=never")
+        assert env1.contains("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+        assert !env1.contains("GIT_TERMINAL_PROMPT=1")
+
+        std.sys.Env.Test.set("GIT_SSH_COMMAND", "ssh -i /custom/key")
+        let env2 = build_git_env()
+        assert env2.contains("GIT_SSH_COMMAND=ssh -i /custom/key")
+        assert !env2.contains("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+    }
+}
+
+test "CLI formatters strip terminal escape sequences from untrusted git output and paths" {
+    let evil_path = make_osc52_payload("/ws/evil")
+    let evil_branch = make_osc52_payload("main")
+    let evil_err = make_osc52_payload("remote banner")
+
+    let st_clean = RepoStatus {
+        path: evil_path.clone(),
+        branch: evil_branch,
+        upstream: "",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 1,
+        behind: 0,
+        error: "",
+    }
+    assert !contains_esc_or_bel(format_status(st_clean))
+    assert !contains_esc_or_bel(format_status_styled(st_clean, false))
+
+    let st_err = RepoStatus {
+        path: evil_path.clone(),
+        branch: "",
+        upstream: "",
+        staged: 0,
+        modified: 0,
+        untracked: 0,
+        ahead: 0,
+        behind: 0,
+        error: evil_err.clone(),
+    }
+    assert !contains_esc_or_bel(format_status(st_err))
+    assert !contains_esc_or_bel(format_status_styled(st_err, false))
+
+    let br = BatchResult {
+        path: evil_path,
+        action: .Fetch,
+        ok: false,
+        message: evil_err,
+    }
+    assert !contains_esc_or_bel(format_batch_result(br))
+    assert !contains_esc_or_bel(format_batch_result_styled(br, false))
+
+    provide { std.sys.MemFs, std.sys.Stdio.Capture, std.tasks.Tasks.Deterministic, FakeGitSecurity } {
+        let evil_dir = make_osc52_payload("/ws/evil_repo")
+        let evil_git = std.path.join(evil_dir, ".git")
+        std.sys.Fs.make_dir_all(evil_git)?
+
+        let scan_args: Vec<str> = ["scan", "/ws"]
+        assert run_cli_styled(scan_args.view_of(), false) == 0
+        let scan_out = std.sys.Stdio.Capture.stdout_text()?
+        assert scan_out.contains("/ws/evil_repo")
+        assert !contains_esc_or_bel(scan_out)
+    }
+}
+
+test "scan_repos skips heavy non-git folders and survives unreadable subdirectories" {
+    provide { std.sys.MemFs, DenyForbiddenDir } {
+        std.sys.Fs.make_dir_all("/ws/good/.git")?
+        std.sys.Fs.make_dir_all("/ws/forbidden/secret")?
+        std.sys.Fs.make_dir_all("/ws/node_modules/pkg/.git")?
+        std.sys.Fs.make_dir_all("/ws/target/debug/.git")?
+        std.sys.Fs.make_dir_all("/ws/.venv/lib/.git")?
+
+        let repos = scan_repos("/ws")?
+        assert repos.len() == 1
+        assert repos[0] == "/ws/good"
+    }
+}
+
+test "parse_args and parse_ui_args handle subcommand --help and reject unknown flags" {
+    let h1: Vec<str> = ["status", "--help"]
+    assert parse_args(h1.view_of())? == .Help
+
+    let h2: Vec<str> = ["fetch", "-h"]
+    assert parse_args(h2.view_of())? == .Help
+
+    let bad1: Vec<str> = ["status", "--json"]
+    let err1 = try {
+        let _ = parse_args(bad1.view_of())?
+        false
+    } catch {
+        CliError { message } => message.contains("unknown option")
+    }
+    assert err1
+
+    let bad2: Vec<str> = ["ui", "--bogus"]
+    let err2 = try {
+        let _ = parse_ui_args(bad2.view_of())?
+        false
+    } catch {
+        CliError { message } => message.contains("unknown option")
+    }
+    assert err2
+}
+
+test "list_window keeps selection centered and clamped within bounds" {
+    assert list_window(0, 0, 10) == (0, 0)
+    assert list_window(5, 2, 10) == (0, 5)
+    assert list_window(20, 0, 6) == (0, 6)
+    assert list_window(20, 10, 6) == (7, 13)
+    assert list_window(20, 19, 6) == (14, 20)
+}
+
+test "async TUI dispatch keeps navigation responsive while background job is in flight" {
+    provide { std.sys.MemFs, std.tasks.PoolTasks, FakeGitSecurity } {
+        std.sys.Fs.make_dir_all("/ws/alpha/.git")?
+        std.sys.Fs.make_dir_all("/ws/beta/.git")?
+
+        let state = TuiState.load("/ws")?
+        let work_ch = std.sync.Channel.unbounded<TuiJob>()
+        defer std.sync.Channel.release(move work_ch)
+
+        // Enqueue a background fetch-all (`F` = 70).
+        let act = dispatch_tui_key_async(mut state, 70, work_ch)
+        assert act == .Redraw
+        assert state.busy
+        assert state.last_message.contains("Fetching all")
+
+        // While busy, navigation (`KEY_DOWN`) and theme switch (`t` = 116) still work!
+        assert dispatch_tui_key_async(mut state, terminal.KEY_DOWN, work_ch) == .Redraw
+        assert state.selected_repo == 1
+        assert dispatch_tui_key_async(mut state, 116, work_ch) == .Redraw
+        assert state.theme == .Nord
+
+        // Duplicate network job while busy does not enqueue a second job.
+        assert dispatch_tui_key_async(mut state, 102, work_ch) == .Redraw
+        assert work_ch.len() == 1
+        assert state.last_message.contains("already in progress")
+
+        // Drain job on worker side and apply resulting message on UI side.
+        let job = work_ch.recv()?
+        let reply = execute_tui_job(move job)
+        assert apply_tui_msg(mut state, move reply) == .Redraw
+        assert !state.busy
+        assert state.last_message == "fetch all: 2 ok, 0 failed"
+    }
+}

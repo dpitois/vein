@@ -6,7 +6,7 @@ on:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   BLOOD_VERSION: "0.0.26"
@@ -26,13 +26,15 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
       - name: Install Blood ${{ env.BLOOD_VERSION }}
         shell: bash
+        env:
+          TARGET_HOST: ${{ matrix.host }}
         run: |
           set -euo pipefail
-          archive="blood-${BLOOD_VERSION}-${{ matrix.host }}.tar.gz"
+          archive="blood-${BLOOD_VERSION}-${TARGET_HOST}.tar.gz"
           base="https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}"
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
@@ -64,13 +66,15 @@ jobs:
 
       - name: Package archive
         shell: bash
+        env:
+          TARGET_HOST: ${{ matrix.host }}
         run: |
           set -euo pipefail
-          out="vein-${GITHUB_REF_NAME}-${{ matrix.host }}.tar.gz"
+          out="vein-${GITHUB_REF_NAME}-${TARGET_HOST}.tar.gz"
           tar -czf "$out" vein README.md
 
       - name: Upload archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-${{ matrix.host }}
           path: vein-${{ github.ref_name }}-${{ matrix.host }}.tar.gz
@@ -82,17 +86,33 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
 
-      - name: Install Blood (Windows experimental)
+      - name: Install Blood (SHA-256 verified archive)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $scriptPath = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1" -OutFile $scriptPath
-          & $scriptPath
-          $bloodBin = Join-Path $env:LOCALAPPDATA "Programs\Blood\bin"
-          Add-Content -Path $env:GITHUB_PATH -Value $bloodBin
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          $base = "https://github.com/anomalyco/blood/releases/download/v$env:BLOOD_VERSION"
+          $zipPath = Join-Path $env:RUNNER_TEMP $archive
+          $sumsPath = Join-Path $env:RUNNER_TEMP "SHA256SUMS.txt"
+
+          Invoke-WebRequest -Uri "$base/$archive" -OutFile $zipPath
+          Invoke-WebRequest -Uri "$base/SHA256SUMS.txt" -OutFile $sumsPath
+
+          $expectedLine = Get-Content $sumsPath | Where-Object { $_ -match ("  " + [regex]::Escape($archive) + "$") } | Select-Object -First 1
+          if (-not $expectedLine) {
+            throw "Missing checksum entry for $archive in SHA256SUMS.txt"
+          }
+          $expectedHash = ($expectedLine -split "\s+")[0].ToLowerInvariant()
+          $actualHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actualHash -ne $expectedHash) {
+            throw "SHA-256 mismatch for ${archive}: expected $expectedHash, got $actualHash"
+          }
+
+          $installDir = Join-Path $env:RUNNER_TEMP "blood-install"
+          Expand-Archive -Path $zipPath -DestinationPath $installDir -Force
+          Add-Content -Path $env:GITHUB_PATH -Value $installDir
 
       - name: Verify and build
         shell: pwsh
@@ -109,7 +129,7 @@ jobs:
           Compress-Archive -Path vein.exe, README.md -DestinationPath $out
 
       - name: Upload archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-windows-x86_64
           path: vein-${{ github.ref_name }}-windows-x86_64.zip
@@ -119,15 +139,17 @@ jobs:
     needs: [build-unix, build-windows]
     if: always() && needs.build-unix.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout full history for changelog
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0
 
       - name: Download release artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist
           merge-multiple: true
@@ -144,7 +166,10 @@ jobs:
         run: |
           set -euo pipefail
           curr="${GITHUB_REF_NAME}"
-          prev="$(git tag --sort=-v:refname | grep -v "^${curr}$" | head -n 1 || true)"
+          prev="$(git describe --tags --abbrev=0 "${curr}^" 2>/dev/null || true)"
+          if [ -z "$prev" ]; then
+            prev="$(git tag --sort=-v:refname | grep -Fxv "$curr" | head -n 1 || true)"
+          fi
           if [ -n "$prev" ]; then
             range="${prev}..${curr}"
           else
@@ -215,7 +240,7 @@ jobs:
           cat CHANGELOG_RELEASE.md
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           body_path: CHANGELOG_RELEASE.md
           files: dist/*

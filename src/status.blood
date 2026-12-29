@@ -153,14 +153,14 @@ pub fn inspect_repo(move path: str) -> RepoStatus needs { GitCmd } {
 
 /// Format a `RepoStatus` as a single human-readable line.
 pub fn format_status(s: RepoStatus) -> str {
-    let line = s.path.clone()
+    let line = terminal.sanitize(s.path)
     if !s.error.is_empty() {
         line.push("  [ERROR] ")
-        line.push(s.error)
+        line.push(terminal.sanitize(s.error))
         return line
     }
 
-    let br = if s.branch.is_empty() { "unknown" } else { s.branch }
+    let br = if s.branch.is_empty() { "unknown" } else { terminal.sanitize(s.branch) }
     line.push("  [$br]")
 
     if s.ahead > 0 || s.behind > 0 {
@@ -196,15 +196,15 @@ pub fn format_status_styled(s: RepoStatus, color: bool) -> str {
     }
 
     let line = "$icon "
-    line.push(style_bold(s.path, color))
+    line.push(style_bold(terminal.sanitize(s.path), color))
 
     if !s.error.is_empty() {
         line.push("  ")
-        line.push(style_red("[ERROR] ${s.error}", color))
+        line.push(style_red("[ERROR] ${terminal.sanitize(s.error)}", color))
         return line
     }
 
-    let br = if s.branch.is_empty() { "unknown" } else { s.branch }
+    let br = if s.branch.is_empty() { "unknown" } else { terminal.sanitize(s.branch) }
     line.push("  ")
     line.push(style_cyan("[$br]", color))
 

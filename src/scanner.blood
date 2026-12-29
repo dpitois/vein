@@ -6,22 +6,47 @@ pub fn is_git_repo(dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoErro
     std.sys.Fs.exists(git_path)?
 }
 
+priv fn should_skip_dir(name: str) -> bool {
+    name == ".git"
+        || name == "node_modules"
+        || name == "target"
+        || name == ".venv"
+        || name == ".cache"
+        || name == ".cargo"
+        || name == "__pycache__"
+}
+
 /// Recursively scan `root` for Git repositories and return their sorted paths.
 ///
 /// Uses an explicit stack to avoid unbounded recursion. When a repository root
-/// is found, its working tree is not descended into.
+/// is found, its working tree is not descended into. Unreadable subdirectories
+/// are skipped rather than aborting the entire scan.
 pub fn scan_repos(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     let repos: Vec<str> = []
     let stack: Vec<str> = []
     stack.push(root.clone())
 
     while (try stack.pop()).ok() is .Some(current) {
-        if is_git_repo(current)? {
+        let is_repo = try {
+            is_git_repo(current)?
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+        if is_repo {
             repos.push(move current)
         } else {
-            let entries = std.sys.Fs.list(current)?
+            let entries = try {
+                std.sys.Fs.list(current)?
+            } catch {
+                e => {
+                    if current == root {
+                        fail e
+                    }
+                    continue
+                }
+            }
             for entry in entries {
-                if entry.kind is .Dir && entry.name != ".git" {
+                if entry.kind is .Dir && !should_skip_dir(entry.name) {
                     let child = std.path.join(current, entry.name)
                     stack.push(move child)
                 }

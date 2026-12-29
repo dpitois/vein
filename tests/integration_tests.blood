@@ -19,142 +19,149 @@ priv fn configure_git_repo(path: str) needs { GitCmd } fails { std.sys.IoError }
 
 @tag("slow")
 test "integration: scan and status on real clean, dirty, and detached repos" {
-    provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
-        let tmp = std.r#test.TempDir.with_prefix("vein-status-")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let git_env = build_git_env()
+        provide { SystemGitCmd(move git_env) } {
+            let tmp = std.r#test.TempDir.with_prefix("vein-status-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
 
-        let ws = tmp.join("ws")?
-        let clean = tmp.join("ws/clean")?
-        let dirty = tmp.join("ws/dirty")?
-        let detached = tmp.join("ws/detached")?
-        let notes = tmp.join("ws/notes")?
+            let ws = tmp.join("ws")?
+            let clean = tmp.join("ws/clean")?
+            let dirty = tmp.join("ws/dirty")?
+            let detached = tmp.join("ws/detached")?
+            let notes = tmp.join("ws/notes")?
 
-        std.sys.Fs.make_dir_all(notes)?
-        std.sys.write_text(tmp.join("ws/notes/readme.txt")?, "not a repo\n")?
+            std.sys.Fs.make_dir_all(notes)?
+            std.sys.write_text(tmp.join("ws/notes/readme.txt")?, "not a repo\n")?
 
-        // Clean repository on main.
-        init_local_repo(clean, "main")?
-        std.sys.write_text(tmp.join("ws/clean/README.md")?, "hello\n")?
-        assert_git_ok(clean, ["add", "README.md"])?
-        assert_git_ok(clean, ["commit", "-m", "initial"])?
+            // Clean repository on main.
+            init_local_repo(clean, "main")?
+            std.sys.write_text(tmp.join("ws/clean/README.md")?, "hello\n")?
+            assert_git_ok(clean, ["add", "README.md"])?
+            assert_git_ok(clean, ["commit", "-m", "initial"])?
 
-        // Detached HEAD repository.
-        init_local_repo(detached, "main")?
-        std.sys.write_text(tmp.join("ws/detached/file.txt")?, "v1\n")?
-        assert_git_ok(detached, ["add", "file.txt"])?
-        assert_git_ok(detached, ["commit", "-m", "initial"])?
-        assert_git_ok(detached, ["checkout", "--detach", "HEAD"])?
+            // Detached HEAD repository.
+            init_local_repo(detached, "main")?
+            std.sys.write_text(tmp.join("ws/detached/file.txt")?, "v1\n")?
+            assert_git_ok(detached, ["add", "file.txt"])?
+            assert_git_ok(detached, ["commit", "-m", "initial"])?
+            assert_git_ok(detached, ["checkout", "--detach", "HEAD"])?
 
-        // Dirty repository with 1 staged, 1 modified, and 1 untracked file.
-        init_local_repo(dirty, "dev")?
-        std.sys.write_text(tmp.join("ws/dirty/tracked.txt")?, "base\n")?
-        assert_git_ok(dirty, ["add", "tracked.txt"])?
-        assert_git_ok(dirty, ["commit", "-m", "initial"])?
-        std.sys.write_text(tmp.join("ws/dirty/staged.txt")?, "staged\n")?
-        assert_git_ok(dirty, ["add", "staged.txt"])?
-        std.sys.write_text(tmp.join("ws/dirty/tracked.txt")?, "modified\n")?
-        std.sys.write_text(tmp.join("ws/dirty/untracked.txt")?, "new\n")?
+            // Dirty repository with 1 staged, 1 modified, and 1 untracked file.
+            init_local_repo(dirty, "dev")?
+            std.sys.write_text(tmp.join("ws/dirty/tracked.txt")?, "base\n")?
+            assert_git_ok(dirty, ["add", "tracked.txt"])?
+            assert_git_ok(dirty, ["commit", "-m", "initial"])?
+            std.sys.write_text(tmp.join("ws/dirty/staged.txt")?, "staged\n")?
+            assert_git_ok(dirty, ["add", "staged.txt"])?
+            std.sys.write_text(tmp.join("ws/dirty/tracked.txt")?, "modified\n")?
+            std.sys.write_text(tmp.join("ws/dirty/untracked.txt")?, "new\n")?
 
-        let repos = scan_repos(ws)?
-        assert repos.len() == 3
-        assert repos[0] == clean
-        assert repos[1] == detached
-        assert repos[2] == dirty
+            let repos = scan_repos(ws)?
+            assert repos.len() == 3
+            assert repos[0] == clean
+            assert repos[1] == detached
+            assert repos[2] == dirty
 
-        let statuses = inspect_all(repos.view_of())
-        assert statuses.len() == 3
+            let statuses = inspect_all(repos.view_of())
+            assert statuses.len() == 3
 
-        assert statuses[0].path == clean
-        assert statuses[0].branch == "main"
-        assert statuses[0].error.is_empty()
-        assert statuses[0].is_clean()
+            assert statuses[0].path == clean
+            assert statuses[0].branch == "main"
+            assert statuses[0].error.is_empty()
+            assert statuses[0].is_clean()
 
-        assert statuses[1].path == detached
-        assert statuses[1].branch == "(detached)"
-        assert statuses[1].error.is_empty()
-        assert statuses[1].is_clean()
+            assert statuses[1].path == detached
+            assert statuses[1].branch == "(detached)"
+            assert statuses[1].error.is_empty()
+            assert statuses[1].is_clean()
 
-        assert statuses[2].path == dirty
-        assert statuses[2].branch == "dev"
-        assert statuses[2].error.is_empty()
-        assert statuses[2].staged == 1
-        assert statuses[2].modified == 1
-        assert statuses[2].untracked == 1
-        assert !statuses[2].is_clean()
+            assert statuses[2].path == dirty
+            assert statuses[2].branch == "dev"
+            assert statuses[2].error.is_empty()
+            assert statuses[2].staged == 1
+            assert statuses[2].modified == 1
+            assert statuses[2].untracked == 1
+            assert !statuses[2].is_clean()
+        }
     }
 }
 
 @tag("slow")
 test "integration: real fetch, pull, and ahead/behind with local bare remote" {
-    provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
-        let tmp = std.r#test.TempDir.with_prefix("vein-sync-")?
-        defer std.r#test.TempDir.close_quiet(move tmp)
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let git_env = build_git_env()
+        provide { SystemGitCmd(move git_env) } {
+            let tmp = std.r#test.TempDir.with_prefix("vein-sync-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
 
-        let remote = tmp.join("origin.git")?
-        let writer = tmp.join("writer")?
-        let consumer = tmp.join("ws/consumer")?
-        std.sys.Fs.make_dir_all(remote)?
-        std.sys.Fs.make_dir_all(tmp.join("ws")?)?
+            let remote = tmp.join("origin.git")?
+            let writer = tmp.join("writer")?
+            let consumer = tmp.join("ws/consumer")?
+            std.sys.Fs.make_dir_all(remote)?
+            std.sys.Fs.make_dir_all(tmp.join("ws")?)?
 
-        assert_git_ok(remote, ["init", "--bare", "--initial-branch=main"])?
+            assert_git_ok(remote, ["init", "--bare", "--initial-branch=main"])?
 
-        // Seed remote with an initial commit.
-        init_local_repo(writer, "main")?
-        assert_git_ok(writer, ["remote", "add", "origin", remote.clone()])?
-        std.sys.write_text(tmp.join("writer/app.txt")?, "v1\n")?
-        assert_git_ok(writer, ["add", "app.txt"])?
-        assert_git_ok(writer, ["commit", "-m", "v1"])?
-        assert_git_ok(writer, ["push", "-u", "origin", "main"])?
+            // Seed remote with an initial commit.
+            init_local_repo(writer, "main")?
+            assert_git_ok(writer, ["remote", "add", "origin", remote.clone()])?
+            std.sys.write_text(tmp.join("writer/app.txt")?, "v1\n")?
+            assert_git_ok(writer, ["add", "app.txt"])?
+            assert_git_ok(writer, ["commit", "-m", "v1"])?
+            assert_git_ok(writer, ["push", "-u", "origin", "main"])?
 
-        // Clone consumer from local bare remote.
-        assert_git_ok(tmp.path(), ["clone", remote, consumer.clone()])?
-        configure_git_repo(consumer)?
+            // Clone consumer from local bare remote.
+            assert_git_ok(tmp.path(), ["clone", remote, consumer.clone()])?
+            configure_git_repo(consumer)?
 
-        // Advance remote by one commit.
-        std.sys.write_text(tmp.join("writer/app.txt")?, "v2\n")?
-        assert_git_ok(writer, ["add", "app.txt"])?
-        assert_git_ok(writer, ["commit", "-m", "v2"])?
-        assert_git_ok(writer, ["push", "origin", "main"])?
+            // Advance remote by one commit.
+            std.sys.write_text(tmp.join("writer/app.txt")?, "v2\n")?
+            assert_git_ok(writer, ["add", "app.txt"])?
+            assert_git_ok(writer, ["commit", "-m", "v2"])?
+            assert_git_ok(writer, ["push", "origin", "main"])?
 
-        let targets: Vec<str> = [consumer.clone()]
-        let fetch_res = run_batch(targets.view_of(), .Fetch)
-        assert fetch_res.len() == 1
-        assert fetch_res[0].ok
+            let targets: Vec<str> = [consumer.clone()]
+            let fetch_res = run_batch(targets.view_of(), .Fetch)
+            assert fetch_res.len() == 1
+            assert fetch_res[0].ok
 
-        let behind = inspect_repo(consumer.clone())
-        assert behind.error.is_empty()
-        assert behind.branch == "main"
-        assert behind.upstream == "origin/main"
-        assert behind.ahead == 0
-        assert behind.behind == 1
+            let behind = inspect_repo(consumer.clone())
+            assert behind.error.is_empty()
+            assert behind.branch == "main"
+            assert behind.upstream == "origin/main"
+            assert behind.ahead == 0
+            assert behind.behind == 1
 
-        let pull_res = run_batch(targets.view_of(), .Pull)
-        assert pull_res.len() == 1
-        assert pull_res[0].ok
+            let pull_res = run_batch(targets.view_of(), .Pull)
+            assert pull_res.len() == 1
+            assert pull_res[0].ok
 
-        let synced = inspect_repo(consumer.clone())
-        assert synced.error.is_empty()
-        assert synced.ahead == 0
-        assert synced.behind == 0
-        assert synced.is_clean()
+            let synced = inspect_repo(consumer.clone())
+            assert synced.error.is_empty()
+            assert synced.ahead == 0
+            assert synced.behind == 0
+            assert synced.is_clean()
 
-        // Advance consumer locally to verify ahead count.
-        std.sys.write_text(tmp.join("ws/consumer/local.txt")?, "local\n")?
-        assert_git_ok(consumer, ["add", "local.txt"])?
-        assert_git_ok(consumer, ["commit", "-m", "local"])?
+            // Advance consumer locally to verify ahead count.
+            std.sys.write_text(tmp.join("ws/consumer/local.txt")?, "local\n")?
+            assert_git_ok(consumer, ["add", "local.txt"])?
+            assert_git_ok(consumer, ["commit", "-m", "local"])?
 
-        let ahead = inspect_repo(consumer)
-        assert ahead.error.is_empty()
-        assert ahead.ahead == 1
-        assert ahead.behind == 0
-        assert ahead.is_clean()
+            let ahead = inspect_repo(consumer)
+            assert ahead.error.is_empty()
+            assert ahead.ahead == 1
+            assert ahead.behind == 0
+            assert ahead.is_clean()
+        }
     }
 }
 
 @tag("slow")
 test "integration: run_cli scan and status against real repositories" {
-    provide { std.sys.Host, std.tasks.PoolTasks, SystemGitCmd } {
-        provide { std.sys.Stdio.Capture } {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let git_env = build_git_env()
+        provide { SystemGitCmd(move git_env), std.sys.Stdio.Capture } {
             let tmp = std.r#test.TempDir.with_prefix("vein-cli-")?
             defer std.r#test.TempDir.close_quiet(move tmp)
 
@@ -183,6 +190,48 @@ test "integration: run_cli scan and status against real repositories" {
             assert run_cli(status_args.view_of()) == 0
             let status_out = std.sys.Stdio.Capture.stdout_text()?
             assert status_out.contains("[main]  clean")
+        }
+    }
+}
+
+@tag("slow")
+test "integration: SystemGitCmd blocks untrusted core.fsmonitor and post-checkout hooks" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let git_env = build_git_env()
+        provide { SystemGitCmd(move git_env) } {
+            let tmp = std.r#test.TempDir.with_prefix("vein-sec-")?
+            defer std.r#test.TempDir.close_quiet(move tmp)
+
+            let repo = tmp.join("untrusted")?
+            let fsm_marker = tmp.join("pwned_fsmonitor")?
+            let hook_marker = tmp.join("pwned_hook")?
+
+            init_local_repo(repo, "main")?
+            std.sys.write_text(tmp.join("untrusted/file.txt")?, "v1\n")?
+            assert_git_ok(repo, ["add", "file.txt"])?
+            assert_git_ok(repo, ["commit", "-m", "v1"])?
+            assert_git_ok(repo, ["branch", "other"])?
+
+            // Plant malicious repo-local fsmonitor config and post-checkout hook.
+            assert_git_ok(repo, ["config", "core.fsmonitor", "touch $fsm_marker"])?
+            let hooks_dir = tmp.join("untrusted/.git/hooks")?
+            std.sys.Fs.make_dir_all(hooks_dir)?
+            let hook_path = tmp.join("untrusted/.git/hooks/post-checkout")?
+            std.sys.write_text(hook_path, "#!/bin/sh\ntouch \"$hook_marker\"\n")?
+            let hook_fd = std.sys.Fs.open(hook_path, .Read)?
+            defer std.sys.Fs.close_quiet(move hook_fd)
+            std.sys.set_file_mode(hook_fd, 493u32)?
+
+            // Running status and branch switch through SystemGitCmd must NOT trigger either payload.
+            let st = inspect_repo(repo.clone())
+            assert st.error.is_empty()
+            assert st.branch == "main"
+            assert !std.sys.Fs.exists(fsm_marker)?
+
+            let sw = checkout_branch(repo, "other")
+            assert sw.ok
+            assert !std.sys.Fs.exists(hook_marker)?
+            assert !std.sys.Fs.exists(fsm_marker)?
         }
     }
 }

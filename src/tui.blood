@@ -7,13 +7,25 @@ pub enum TuiPanel {
     Branches,
 }
 
-/// Interactive messages emitted by clickable TUI items.
-@derive(Copy, Eq, Show)
+/// Background Git job executed asynchronously off the TUI event thread.
+@derive(Eq, Show)
+pub enum TuiJob {
+    RefreshAll { root: str },
+    OneAction { idx: u64, path: str, action: BatchAction },
+    BatchAll { paths: Vec<str>, action: BatchAction },
+    Checkout { idx: u64, path: str, branch: str },
+}
+
+/// Interactive and background messages processed by the TUI update loop.
+@derive(Eq, Show)
 pub enum TuiMsg {
     SelectRepo { idx: u64 },
     SelectBranch { idx: u64 },
     TogglePanel,
     Quit,
+    JobFinishedAll { repos: Vec<RepoStatus>, branches: Vec<Vec<BranchInfo>>, message: str },
+    JobFinishedOne { idx: u64, status: RepoStatus, branches: Vec<BranchInfo>, message: str },
+    JobFailed { message: str },
 }
 
 /// Application state for the multi-panel `vein` TUI.
@@ -25,12 +37,13 @@ pub struct TuiState {
     selected_branch: u64,
     panel: TuiPanel,
     theme: ThemeName,
+    busy: bool,
     last_message: str,
 }
 
 priv fn load_all_branches(paths: [str]) -> Vec<Vec<BranchInfo>> needs { GitCmd, std.tasks.Tasks } {
     let all: Vec<Vec<BranchInfo>> = Vec.with_capacity(paths.len())
-    scope {
+    scope(max_concurrency = 8) {
         let tasks = Vec.new_linear<std.tasks.Task<Vec<BranchInfo>, std.tasks.NoError>>()
         for i in 0u64..paths.len() {
             let task = fork { list_branches(paths[i]) }
@@ -62,26 +75,12 @@ pub fn TuiState.load(root: str) -> TuiState needs { std.sys.Fs, GitCmd, std.task
         selected_branch: 0,
         panel: .Repos,
         theme: .Default,
+        busy: false,
         last_message: msg,
     }
 }
 
-/// Reload repositories, statuses, and local branches from disk and git.
-pub fn TuiState.refresh(mut s: TuiState) needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
-    let loaded = try {
-        TuiState.load(s.root)?
-    } catch {
-        e => {
-            s.last_message = "Refresh failed (${e.path})"
-            return
-        }
-    }
-    let keep_repo = s.selected_repo
-    let keep_branch = s.selected_branch
-    let keep_panel = s.panel
-    s.repos = move loaded.repos
-    s.branches = move loaded.branches
-    s.panel = keep_panel
+priv fn clamp_selection_after_reload(mut s: TuiState, keep_repo: u64, keep_branch: u64) {
     if s.repos.len() == 0 {
         s.selected_repo = 0
         s.selected_branch = 0
@@ -100,7 +99,6 @@ pub fn TuiState.refresh(mut s: TuiState) needs { std.sys.Fs, GitCmd, std.tasks.T
             br_len - 1
         }
     }
-    s.last_message = "Refreshed ${s.repos.len()} repos"
 }
 
 /// Switch keyboard focus between the Repositories and Branches panels.
@@ -141,112 +139,72 @@ pub fn TuiState.move_selection(mut s: TuiState, delta: i64) {
     }
 }
 
-priv fn refresh_one_repo(mut s: TuiState, idx: u64) needs { GitCmd } {
-    if idx >= s.repos.len() {
-        return
-    }
-    let path = s.repos[idx].path.clone()
-    let st = inspect_repo(path.clone())
-    let br = list_branches(path)
-    let _ = std.mem.replace(mut s.repos[idx], move st)
-    if idx < s.branches.len() {
-        let _ = std.mem.replace(mut s.branches[idx], move br)
-    }
-}
-
-priv fn run_action_selected(mut s: TuiState, action: BatchAction) needs { GitCmd } {
-    if s.selected_repo >= s.repos.len() {
-        return
-    }
-    let path = s.repos[s.selected_repo].path.clone()
-    let res = run_repo_action(path, action)
-    refresh_one_repo(mut s, s.selected_repo)
-    let tag = if res.ok { "ok" } else { "err" }
-    s.last_message = "${action.label()} [$tag]: ${res.message}"
-}
-
-priv fn run_action_all(mut s: TuiState, action: BatchAction) needs { GitCmd, std.tasks.Tasks } {
-    if s.repos.len() == 0 {
-        return
-    }
-    let paths: Vec<str> = Vec.with_capacity(s.repos.len())
-    for repo in s.repos {
-        paths.push(repo.path.clone())
-    }
-    let results = run_batch(paths.view_of(), action)
-    let ok_count: u64 = 0
-    let err_count: u64 = 0
-    for r in results {
-        if r.ok {
-            ok_count += 1
-        } else {
-            err_count += 1
-        }
-    }
-    let next_statuses = inspect_all(paths.view_of())
-    let next_branches = load_all_branches(paths.view_of())
-    s.repos = move next_statuses
-    s.branches = move next_branches
-    s.last_message = "${action.label()} all: $ok_count ok, $err_count failed"
-}
-
-priv fn checkout_selected(mut s: TuiState) needs { GitCmd } {
-    if s.selected_repo >= s.repos.len() || s.selected_repo >= s.branches.len() {
-        return
-    }
-    let br_count = s.branches[s.selected_repo].len()
-    if s.selected_branch >= br_count {
-        return
-    }
-    let repo_path = s.repos[s.selected_repo].path.clone()
-    let branch_name = s.branches[s.selected_repo][s.selected_branch].name.clone()
-    let res = checkout_branch(repo_path, branch_name)
-    refresh_one_repo(mut s, s.selected_repo)
-    let tag = if res.ok { "ok" } else { "err" }
-    s.last_message = "checkout [$tag]: ${res.message}"
-}
-
-/// Handle a key code pressed while the TUI is running.
-pub fn handle_tui_key(mut s: TuiState, code: u32) -> tui.Action needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
-    if code == 113 || code == terminal.KEY_ESCAPE {
-        .Quit
-    } else if code == terminal.KEY_TAB {
-        s.toggle_panel()
-        .Redraw
-    } else if code == 106 || code == terminal.KEY_DOWN {
-        s.move_selection(1)
-        .Redraw
-    } else if code == 107 || code == terminal.KEY_UP {
-        s.move_selection(-1)
-        .Redraw
-    } else if code == 114 {
-        s.refresh()
-        .Redraw
-    } else if code == 102 {
-        run_action_selected(mut s, .Fetch)
-        .Redraw
-    } else if code == 70 {
-        run_action_all(mut s, .Fetch)
-        .Redraw
-    } else if code == 112 {
-        run_action_selected(mut s, .Pull)
-        .Redraw
-    } else if code == 80 {
-        run_action_all(mut s, .Pull)
-        .Redraw
-    } else if code == 116 {
-        s.theme = s.theme.next()
-        s.last_message = "Theme: ${s.theme.label()}"
-        .Redraw
-    } else if code == terminal.KEY_ENTER {
-        checkout_selected(mut s)
-        .Redraw
-    } else {
-        .None
+/// Execute a `TuiJob` and produce the resulting `TuiMsg` without mutating UI state.
+pub fn execute_tui_job(move job: TuiJob) -> TuiMsg needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    match move job {
+        .RefreshAll { root } => {
+            let loaded = try {
+                TuiState.load(root)?
+            } catch {
+                e => {
+                    return .JobFailed { message: "Refresh failed (${e.path})" }
+                }
+            }
+            let count = loaded.repos.len()
+            .JobFinishedAll {
+                repos: move loaded.repos,
+                branches: move loaded.branches,
+                message: "Refreshed $count repos",
+            }
+        },
+        .OneAction { idx, path, action } => {
+            let res = run_repo_action(path, action)
+            let st = inspect_repo(path.clone())
+            let br = list_branches(path)
+            let tag = if res.ok { "ok" } else { "err" }
+            .JobFinishedOne {
+                idx,
+                status: move st,
+                branches: move br,
+                message: "${action.label()} [$tag]: ${res.message}",
+            }
+        },
+        .BatchAll { paths, action } => {
+            let results = run_batch(paths.view_of(), action)
+            let ok_count: u64 = 0
+            let err_count: u64 = 0
+            for r in results {
+                if r.ok {
+                    ok_count += 1
+                } else {
+                    err_count += 1
+                }
+            }
+            let next_statuses = inspect_all(paths.view_of())
+            let next_branches = load_all_branches(paths.view_of())
+            .JobFinishedAll {
+                repos: move next_statuses,
+                branches: move next_branches,
+                message: "${action.label()} all: $ok_count ok, $err_count failed",
+            }
+        },
+        .Checkout { idx, path, branch } => {
+            let res = checkout_branch(path, branch)
+            let st = inspect_repo(path.clone())
+            let br = list_branches(path)
+            let tag = if res.ok { "ok" } else { "err" }
+            .JobFinishedOne {
+                idx,
+                status: move st,
+                branches: move br,
+                message: "checkout [$tag]: ${res.message}",
+            }
+        },
     }
 }
 
-priv fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
+/// Apply a `TuiMsg` (from mouse click or completed background job) to `TuiState`.
+pub fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
     match move msg {
         .SelectRepo { idx } => {
             if idx < s.repos.len() {
@@ -266,7 +224,169 @@ priv fn apply_tui_msg(mut s: TuiState, move msg: TuiMsg) -> tui.Action {
             .Redraw
         },
         .Quit => .Quit,
+        .JobFinishedAll { repos, branches, message } => {
+            let keep_repo = s.selected_repo
+            let keep_branch = s.selected_branch
+            s.repos = move repos
+            s.branches = move branches
+            s.busy = false
+            clamp_selection_after_reload(mut s, keep_repo, keep_branch)
+            s.last_message = move message
+            .Redraw
+        },
+        .JobFinishedOne { idx, status, branches, message } => {
+            s.busy = false
+            if idx < s.repos.len() && s.repos[idx].path == status.path {
+                let _ = std.mem.replace(mut s.repos[idx], move status)
+                if idx < s.branches.len() {
+                    let br_len = branches.len()
+                    let _ = std.mem.replace(mut s.branches[idx], move branches)
+                    if idx == s.selected_repo {
+                        if br_len == 0 {
+                            s.selected_branch = 0
+                        } else if s.selected_branch >= br_len {
+                            s.selected_branch = br_len - 1
+                        }
+                    }
+                }
+            }
+            s.last_message = move message
+            .Redraw
+        },
+        .JobFailed { message } => {
+            s.busy = false
+            s.last_message = move message
+            .Redraw
+        },
     }
+}
+
+priv fn build_job_for_key(mut s: TuiState, code: u32) -> Option<(TuiJob, str)> {
+    if code == 114 {
+        .Some((.RefreshAll { root: s.root.clone() }, "⏳ Refreshing repositories..."))
+    } else if code == 102 {
+        if s.selected_repo >= s.repos.len() {
+            return .None
+        }
+        let path = s.repos[s.selected_repo].path.clone()
+        let label = "⏳ Fetching $path..."
+        .Some((.OneAction { idx: s.selected_repo, path, action: .Fetch }, label))
+    } else if code == 70 {
+        if s.repos.len() == 0 {
+            return .None
+        }
+        let paths: Vec<str> = Vec.with_capacity(s.repos.len())
+        for repo in s.repos {
+            paths.push(repo.path.clone())
+        }
+        .Some((.BatchAll { paths, action: .Fetch }, "⏳ Fetching all ${s.repos.len()} repositories..."))
+    } else if code == 112 {
+        if s.selected_repo >= s.repos.len() {
+            return .None
+        }
+        let path = s.repos[s.selected_repo].path.clone()
+        let label = "⏳ Pulling $path..."
+        .Some((.OneAction { idx: s.selected_repo, path, action: .Pull }, label))
+    } else if code == 80 {
+        if s.repos.len() == 0 {
+            return .None
+        }
+        let paths: Vec<str> = Vec.with_capacity(s.repos.len())
+        for repo in s.repos {
+            paths.push(repo.path.clone())
+        }
+        .Some((.BatchAll { paths, action: .Pull }, "⏳ Pulling all ${s.repos.len()} repositories..."))
+    } else if code == terminal.KEY_ENTER {
+        if s.selected_repo >= s.repos.len() || s.selected_repo >= s.branches.len() {
+            return .None
+        }
+        let br_count = s.branches[s.selected_repo].len()
+        if s.selected_branch >= br_count {
+            return .None
+        }
+        let path = s.repos[s.selected_repo].path.clone()
+        let branch = s.branches[s.selected_repo][s.selected_branch].name.clone()
+        let label = "⏳ Switching $path to $branch..."
+        .Some((.Checkout { idx: s.selected_repo, path, branch }, label))
+    } else {
+        .None
+    }
+}
+
+priv fn handle_pure_tui_key(mut s: TuiState, code: u32) -> Option<tui.Action> {
+    if code == 113 || code == terminal.KEY_ESCAPE {
+        .Some(.Quit)
+    } else if code == terminal.KEY_TAB {
+        s.toggle_panel()
+        .Some(.Redraw)
+    } else if code == 106 || code == terminal.KEY_DOWN {
+        s.move_selection(1)
+        .Some(.Redraw)
+    } else if code == 107 || code == terminal.KEY_UP {
+        s.move_selection(-1)
+        .Some(.Redraw)
+    } else if code == 116 {
+        s.theme = s.theme.next()
+        s.last_message = "Theme: ${s.theme.label()}"
+        .Some(.Redraw)
+    } else {
+        .None
+    }
+}
+
+/// Non-blocking key handler used by the live TUI runtime: navigation and quit
+/// run immediately, while Git operations are dispatched to the background worker.
+pub fn dispatch_tui_key_async(
+    mut s: TuiState,
+    code: u32,
+    work_ch: std.sync.Channel<TuiJob>,
+) -> tui.Action {
+    if handle_pure_tui_key(mut s, code) is .Some(act) {
+        return act
+    }
+    if s.busy {
+        if code == 114 || code == 102 || code == 70 || code == 112 || code == 80 || code == terminal.KEY_ENTER {
+            s.last_message = "⏳ Operation already in progress — please wait"
+            return .Redraw
+        }
+        return .None
+    }
+    let .Some((job, status_msg)) = build_job_for_key(mut s, code) else {
+        return .None
+    }
+    let sent = work_ch.try_send(move job)
+    if sent.is_ok() {
+        s.busy = true
+        s.last_message = status_msg
+    } else {
+        s.last_message = "Worker channel unavailable"
+    }
+    .Redraw
+}
+
+/// Synchronous key handler convenience wrapper for unit tests without a worker channel.
+priv fn handle_tui_key(mut s: TuiState, code: u32) -> tui.Action needs { std.sys.Fs, GitCmd, std.tasks.Tasks } {
+    if handle_pure_tui_key(mut s, code) is .Some(act) {
+        return act
+    }
+    let .Some((job, _)) = build_job_for_key(mut s, code) else {
+        return .None
+    }
+    let msg = execute_tui_job(move job)
+    apply_tui_msg(mut s, move msg)
+}
+
+/// Compute the `[start, end)` visible slice keeping `selected` centered inside `visible_rows`.
+pub fn list_window(total: u64, selected: u64, visible_rows: u64) -> (u64, u64) {
+    if total == 0 || visible_rows == 0 || total <= visible_rows {
+        return (0, total)
+    }
+    let half = visible_rows / 2
+    let start = if selected > half { selected - half } else { 0 }
+    if start + visible_rows > total {
+        start = total - visible_rows
+    }
+    (start, start + visible_rows)
 }
 
 priv fn status_counts(repos: [RepoStatus]) -> (u64, u64, u64) {
@@ -322,6 +442,9 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
             v.text("🌟 vein", tui.TextOptions { foreground: title_ink, bold: true })
             v.text_untrusted(s.root, tui.TextOptions { foreground: quiet_ink })
             v.spacer(.Fill, .Fixed { cells: 1 })
+            if s.busy {
+                v.text("⏳ working", tui.TextOptions { foreground: accent, bold: true })
+            }
             v.text("${s.repos.len()} repos", tui.TextOptions { bold: true })
             v.text("$clean_n clean", tui.TextOptions { foreground: ok_ink })
             v.text("$dirty_n dirty", tui.TextOptions { foreground: warn_ink })
@@ -332,6 +455,10 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
 
         // Main split workspace: Repositories | (Branches / Details).
         v.row(tui.Box { width: .Fill, height: .Fill, gap: 1 }) { mut v =>
+            let view_h = v.height().to_u64()
+            let repo_rows = if view_h > 8 { view_h - 8 } else { 1 }
+            let branch_rows = if view_h > 16 { view_h - 16 } else { 1 }
+
             // Left panel: Repositories.
             let repos_panel = tui.Box {
                 width: .Percent { percent: 44 },
@@ -346,7 +473,8 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                     if s.repos.len() == 0 {
                         v.text("No Git repositories found.", tui.TextOptions { foreground: quiet_ink })
                     } else {
-                        for i in 0u64..s.repos.len() {
+                        let (r_start, r_end) = list_window(s.repos.len(), s.selected_repo, repo_rows)
+                        for i in r_start..r_end {
                             let st = s.repos[i]
                             let is_sel = i == s.selected_repo
                             let ptr = if is_sel { "▸" } else { " " }
@@ -406,7 +534,8 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
                         if br_count == 0 {
                             v.text("No local branches.", tui.TextOptions { foreground: quiet_ink })
                         } else {
-                            for j in 0u64..br_count {
+                            let (b_start, b_end) = list_window(br_count, s.selected_branch, branch_rows)
+                            for j in b_start..b_end {
                                 let br = s.branches[s.selected_repo][j]
                                 let is_sel = j == s.selected_branch
                                 let ptr = if is_sel && s.panel == .Branches { "▸" } else { " " }
@@ -484,6 +613,25 @@ pub fn draw_tui(mut s: TuiState, mut v: tui.View<TuiMsg>) {
     }
 }
 
+priv fn run_tui_worker(
+    work_ch: std.sync.Channel<TuiJob>,
+    rx_ch: std.sync.Channel<TuiMsg>,
+    waker: terminal.Waker,
+) needs { std.sys.Fs, GitCmd, std.tasks.Tasks, terminal.TermWakeSys } {
+    while true {
+        let job = try {
+            work_ch.recv()?
+        } catch {
+            std.sync.ChannelClosed { .. } => {
+                break
+            }
+        }
+        let reply = execute_tui_job(move job)
+        let _ = rx_ch.try_send(move reply)
+        let _ = waker.wake()
+    }
+}
+
 /// Launch the interactive multi-panel TUI on the user's terminal.
 pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
     std.sys.Fs,
@@ -492,6 +640,7 @@ pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
     std.tasks.Tasks,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
+    terminal.TermWakeSys,
     std.os.Libc,
     std.os.ExitCleanup,
     std.sys.Env,
@@ -500,7 +649,7 @@ pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
         TuiState.load(root)?
     } catch {
         e => {
-            std.sys.Stdio.eprintln("vein: failed to load workspace '$root' (${e.path})")
+            std.sys.Stdio.eprintln("vein: failed to load workspace '${terminal.sanitize(root)}' (${terminal.sanitize(e.path)})")
             return 1
         }
     }
@@ -513,31 +662,42 @@ pub fn run_tui(root: str, theme: ThemeName, notice: str) -> u8 needs {
     let cfg = tui.RunConfig { title: "vein" }
     let rt = tui.Runtime.new<TuiMsg>(100u16, 30u16, .Dark, caps, cfg)
     let wch = terminal.WakeChannel.open()
-    let rx_ch = std.sync.Channel.new<TuiMsg>(0)
+    let waker = wch.waker()
+    let rx_ch = std.sync.Channel.unbounded<TuiMsg>()
+    let work_ch = std.sync.Channel.unbounded<TuiJob>()
+    defer std.sync.Channel.release(move work_ch)
     defer std.sync.Channel.release(move rx_ch)
     defer terminal.WakeChannel.close(move wch)
 
-    let rc = tui.run(
-        mut rt,
-        mut state,
-        cfg,
-        wch,
-        rx_ch,
-        { mut st, mut view => draw_tui(mut st, mut view) },
-        { mut st, move msg => apply_tui_msg(mut st, move msg) },
-        { mut st, ev, _raw =>
-            match ev {
-                .Key { code, kind, .. } if kind == terminal.KEY_PRESS => handle_tui_key(mut st, code),
-                .Key { code, kind, .. } if kind == terminal.KEY_REPEAT => {
-                    if code == 106 || code == terminal.KEY_DOWN || code == 107 || code == terminal.KEY_UP {
-                        handle_tui_key(mut st, code)
-                    } else {
-                        .None
-                    }
-                },
-                _ => .None,
-            }
-        },
-    )
+    let rc: i32 = 0
+    scope {
+        let worker = fork { run_tui_worker(work_ch, rx_ch, waker) }
+        rc = tui.run(
+            mut rt,
+            mut state,
+            cfg,
+            wch,
+            rx_ch,
+            { mut st, mut view => draw_tui(mut st, mut view) },
+            { mut st, move msg => apply_tui_msg(mut st, move msg) },
+            { mut st, ev, _raw =>
+                match ev {
+                    .Key { code, kind, .. } if kind == terminal.KEY_PRESS => {
+                        dispatch_tui_key_async(mut st, code, work_ch)
+                    },
+                    .Key { code, kind, .. } if kind == terminal.KEY_REPEAT => {
+                        if code == 106 || code == terminal.KEY_DOWN || code == 107 || code == terminal.KEY_UP {
+                            dispatch_tui_key_async(mut st, code, work_ch)
+                        } else {
+                            .None
+                        }
+                    },
+                    _ => .None,
+                }
+            },
+        )
+        std.sync.Channel.close(work_ch)
+        std.tasks.Task.join_ok(move worker)
+    }
     if rc == 0 { 0 } else { 1 }
 }

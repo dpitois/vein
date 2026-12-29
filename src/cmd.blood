@@ -1,5 +1,8 @@
 namespace vein
 
+/// Default per-command timeout (60 seconds) to prevent hangs on dead remotes.
+pub const GIT_TIMEOUT_NS: u64 = 60_000_000_000u64
+
 /// Abstraction for executing Git commands in a repository directory.
 ///
 /// Separating command execution from `std.sys.Process` lets tests provide a
@@ -9,12 +12,64 @@ pub shareable service GitCmd {
     fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError };
 }
 
+/// Build a non-interactive environment for child `git` processes.
+///
+/// Preserves existing host variables (such as `PATH`, `HOME`, `SSH_AUTH_SOCK`)
+/// while forcing `GIT_TERMINAL_PROMPT=0` and `GCM_INTERACTIVE=never` so HTTP/GCM
+/// credential prompts fail fast instead of hanging, and setting
+/// `GIT_SSH_COMMAND=ssh -o BatchMode=yes` when the user has not configured one.
+pub fn build_git_env() -> Vec<str> needs { std.sys.Env } {
+    let pairs = std.sys.Env.vars()
+    let out: Vec<str> = Vec.with_capacity(pairs.len() + 3)
+    let has_ssh_cmd = false
+    for pair in pairs {
+        let key = pair.0
+        let val = pair.1
+        if key == "GIT_TERMINAL_PROMPT" || key == "GCM_INTERACTIVE" {
+            continue
+        }
+        if key == "GIT_SSH_COMMAND" {
+            has_ssh_cmd = true
+        }
+        if !key.is_empty() && !key.contains("=") {
+            out.push("$key=$val")
+        }
+    }
+    out.push("GIT_TERMINAL_PROMPT=0")
+    out.push("GCM_INTERACTIVE=never")
+    if !has_ssh_cmd {
+        out.push("GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+    }
+    out
+}
+
+/// Prepend safety flags that neutralize untrusted `.git/config` and hooks.
+pub fn harden_git_args(args: [str]) -> Vec<str> {
+    let full_args: Vec<str> = Vec.with_capacity(args.len() + 6)
+    full_args.push("-c")
+    full_args.push("core.fsmonitor=false")
+    full_args.push("-c")
+    full_args.push("core.hooksPath=/dev/null")
+    full_args.push("-c")
+    full_args.push("credential.interactive=never")
+    for arg in args {
+        full_args.push(arg.clone())
+    }
+    full_args
+}
+
 /// Real `GitCmd` implementation backed by `std.sys.Process`.
-pub layer SystemGitCmd: GitCmd needs { std.sys.Process } {
+///
+/// Captures a sanitized non-interactive environment snapshot once when provided,
+/// disables `core.fsmonitor` and repository hooks to block untrusted `.git` RCE,
+/// disables interactive credential prompts, and enforces `GIT_TIMEOUT_NS`.
+pub layer SystemGitCmd(move safe_env: Vec<str>): GitCmd needs { std.sys.Process } {
     fn run(repo_path: str, args: Vec<str>) -> std.sys.Output fails { std.sys.IoError } {
         let cmd = std.sys.command("git")
         cmd.cwd = repo_path.clone()
-        cmd.args = args.clone()
+        cmd.timeout_ns = GIT_TIMEOUT_NS
+        cmd.env = .Some(safe_env.clone())
+        cmd.args = harden_git_args(args.view_of())
         std.sys.Process.run_status(cmd)?
     }
 }

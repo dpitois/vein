@@ -88,16 +88,25 @@ pub fn list_branches(path: str) -> Vec<BranchInfo> needs { GitCmd } {
     parse_branches(out.stdout)
 }
 
+/// Outcome of switching a repository to a local branch.
+@derive(Eq, Show)
+pub struct CheckoutResult {
+    path: str,
+    branch: str,
+    ok: bool,
+    message: str,
+}
+
 /// Switch `path` to an existing local branch `branch`.
-pub fn checkout_branch(path: str, branch: str) -> BatchResult needs { GitCmd } {
-    let args: Vec<str> = ["checkout", branch.clone()]
+pub fn checkout_branch(path: str, branch: str) -> CheckoutResult needs { GitCmd } {
+    let args: Vec<str> = ["switch", "--end-of-options", branch.clone()]
     let out = try {
         GitCmd.run(path, args)?
     } catch {
         e => {
-            return BatchResult {
+            return CheckoutResult {
                 path: path.clone(),
-                action: .Fetch,
+                branch: branch.clone(),
                 ok: false,
                 message: "checkout io error (${e.path})",
             }
@@ -105,9 +114,9 @@ pub fn checkout_branch(path: str, branch: str) -> BatchResult needs { GitCmd } {
     }
 
     match out.status {
-        .Code { code } if code == 0 => BatchResult {
+        .Code { code } if code == 0 => CheckoutResult {
             path: path.clone(),
-            action: .Fetch,
+            branch: branch.clone(),
             ok: true,
             message: "switched to $branch",
         },
@@ -118,17 +127,17 @@ pub fn checkout_branch(path: str, branch: str) -> BatchResult needs { GitCmd } {
             } else {
                 detail
             }
-            BatchResult { path: path.clone(), action: .Fetch, ok: false, message: msg }
+            CheckoutResult { path: path.clone(), branch: branch.clone(), ok: false, message: msg }
         },
-        .Signal { number } => BatchResult {
+        .Signal { number } => CheckoutResult {
             path: path.clone(),
-            action: .Fetch,
+            branch: branch.clone(),
             ok: false,
             message: "checkout killed by signal $number",
         },
-        .Unknown => BatchResult {
+        .Unknown => CheckoutResult {
             path: path.clone(),
-            action: .Fetch,
+            branch: branch.clone(),
             ok: false,
             message: "checkout exited with unknown status",
         },

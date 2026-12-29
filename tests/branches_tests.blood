@@ -9,7 +9,7 @@ priv layer FakeGitBranches: GitCmd {
                 stdout: "*\tmain\torigin/main\t[ahead 2, behind 1]\n \tfeat/tui\torigin/feat/tui\t[gone]\n \tfix/parser\t\t\n",
                 stderr: "",
             }
-        } else if verb == "checkout" && args.len() >= 2 && args[1] == "feat/tui" {
+        } else if verb == "switch" && args.len() >= 3 && args[1] == "--end-of-options" && args[2] == "feat/tui" {
             std.sys.Output {
                 status: .Code { code: 0 },
                 stdout: "",

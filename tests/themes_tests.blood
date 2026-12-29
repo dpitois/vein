@@ -32,35 +32,44 @@ test "ThemeName.next cycles through all built-in themes" {
 
 test "parse_ui_args handles --theme flag in any order and falls back on invalid theme" {
     let a: Vec<str> = ["ui", "--theme", "nord", "/ws"]
-    let (r1, t1, w1) = parse_ui_args(a.view_of())?
+    let (r1, t1, w1, h1) = parse_ui_args(a.view_of())?
     assert r1 == "/ws"
     assert t1 == .Nord
     assert w1.is_empty()
+    assert !h1
 
     let b: Vec<str> = ["tui", "/ws", "--theme=tokyo"]
-    let (r2, t2, w2) = parse_ui_args(b.view_of())?
+    let (r2, t2, w2, h2) = parse_ui_args(b.view_of())?
     assert r2 == "/ws"
     assert t2 == .Tokyo
     assert w2.is_empty()
+    assert !h2
 
     let c: Vec<str> = ["ui", "--theme", "monokai"]
-    let (r3, t3, w3) = parse_ui_args(c.view_of())?
+    let (r3, t3, w3, h3) = parse_ui_args(c.view_of())?
     assert r3 == "."
     assert t3 == .Monokai
     assert w3.is_empty()
+    assert !h3
 
     let d: Vec<str> = ["ui", "--theme", "solarized", "/ws"]
-    let (r4, t4, w4) = parse_ui_args(d.view_of())?
+    let (r4, t4, w4, h4) = parse_ui_args(d.view_of())?
     assert r4 == "/ws"
     assert t4 == .Default
     assert w4.contains("unknown theme 'solarized'")
     assert w4.contains("using default")
+    assert !h4
 
     let e: Vec<str> = ["ui", "/ws", "--theme"]
-    let (r5, t5, w5) = parse_ui_args(e.view_of())?
+    let (r5, t5, w5, h5) = parse_ui_args(e.view_of())?
     assert r5 == "/ws"
     assert t5 == .Default
     assert w5.contains("Missing value")
+    assert !h5
+
+    let f: Vec<str> = ["ui", "--help"]
+    let (_, _, _, h6) = parse_ui_args(f.view_of())?
+    assert h6
 }
 
 test "tui renders selected theme label and cycles theme on t key" {

@@ -77,11 +77,11 @@ pub fn run_repo_action(path: str, action: BatchAction) -> BatchResult needs { Gi
     }
 }
 
-/// Run a `BatchAction` across all repositories in parallel using structured
-/// concurrency, preserving input order in the returned results.
+/// Run a `BatchAction` across all repositories in parallel using bounded
+/// structured concurrency (`max_concurrency = 8`), preserving input order.
 pub fn run_batch(paths: [str], action: BatchAction) -> Vec<BatchResult> needs { GitCmd, std.tasks.Tasks } {
     let results: Vec<BatchResult> = Vec.with_capacity(paths.len())
-    scope {
+    scope(max_concurrency = 8) {
         let tasks = Vec.new_linear<std.tasks.Task<BatchResult, std.tasks.NoError>>()
         for i in 0u64..paths.len() {
             let task = fork { run_repo_action(paths[i], action) }
@@ -95,11 +95,11 @@ pub fn run_batch(paths: [str], action: BatchAction) -> Vec<BatchResult> needs { 
     results
 }
 
-/// Inspect all repositories in parallel using structured concurrency,
-/// preserving input order in the returned statuses.
+/// Inspect all repositories in parallel using bounded structured concurrency
+/// (`max_concurrency = 8`), preserving input order in the returned statuses.
 pub fn inspect_all(paths: [str]) -> Vec<RepoStatus> needs { GitCmd, std.tasks.Tasks } {
     let statuses: Vec<RepoStatus> = Vec.with_capacity(paths.len())
-    scope {
+    scope(max_concurrency = 8) {
         let tasks = Vec.new_linear<std.tasks.Task<RepoStatus, std.tasks.NoError>>()
         for i in 0u64..paths.len() {
             let task = fork { inspect_repo(paths[i].clone()) }
@@ -117,7 +117,9 @@ pub fn inspect_all(paths: [str]) -> Vec<RepoStatus> needs { GitCmd, std.tasks.Ta
 pub fn format_batch_result(r: BatchResult) -> str {
     let tag = if r.ok { "OK" } else { "ERR" }
     let label = r.action.label()
-    "${r.path}  [$label]  [$tag]  ${r.message}"
+    let safe_path = terminal.sanitize(r.path)
+    let safe_msg = terminal.sanitize(r.message)
+    "$safe_path  [$label]  [$tag]  $safe_msg"
 }
 
 /// Format a `BatchResult` with emojis and optional ANSI colors/bold.
@@ -132,14 +134,15 @@ pub fn format_batch_result_styled(r: BatchResult, color: bool) -> str {
     }
 
     let line = "$icon "
-    line.push(style_bold(r.path, color))
+    line.push(style_bold(terminal.sanitize(r.path), color))
     line.push("  ")
     line.push(style_cyan("[$label]", color))
     line.push("  ")
+    let safe_msg = terminal.sanitize(r.message)
     if r.ok {
-        line.push(style_green(r.message, color))
+        line.push(style_green(safe_msg, color))
     } else {
-        line.push(style_red(r.message, color))
+        line.push(style_red(safe_msg, color))
     }
     line
 }
